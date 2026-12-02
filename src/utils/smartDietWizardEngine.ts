@@ -10,7 +10,7 @@
  */
 
 import type { FoodCategoryKey } from '../data/dietData';
-import type { FoodSelectionsMap } from '../data/foodOptions';
+import type { FoodSelectionsMap, SoupPortionKey } from '../data/foodOptions';
 import {
   DAY_KEYS,
   calculateEndTimeFromStart,
@@ -21,12 +21,14 @@ import {
   deepCloneBlocks,
   generateBlockId,
   getActiveProfile,
+  getDayPlanForDate,
   getLocalDateKey,
   loadDietStore,
   loadWeeklyDiet,
   sanitiseBlock,
   saveWeeklyDiet,
   setDateOverride,
+  snapshotHistoryDate,
   sortBlocks,
   timeToMinutes,
   updateDayPlan,
@@ -37,6 +39,7 @@ import {
   type MealTypeKey,
   type StructureGoalProfile,
   type StructuredDietBlock,
+  type WeeklyStructuredDiet,
 } from './dietStorage';
 import {
   getLibraryMealPhotos,
@@ -75,6 +78,23 @@ export type WizardBeverageChoice =
   | 'smoothies'
   | 'avoid_sugary_drinks';
 
+export type WizardSoupChoice =
+  | 'chicken_soup'
+  | 'vegetable_soup'
+  | 'lentil_soup'
+  | 'tomato_soup'
+  | 'noodle_soup'
+  | 'broth';
+
+export const WIZARD_SOUP_OPTIONS: readonly WizardSoupChoice[] = [
+  'chicken_soup',
+  'vegetable_soup',
+  'lentil_soup',
+  'tomato_soup',
+  'noodle_soup',
+  'broth',
+] as const;
+
 export type WizardRestrictionChoice =
   | 'none'
   | 'dairy_free'
@@ -87,6 +107,7 @@ export type WizardRestrictionChoice =
 export interface WizardFoodPreferences {
   proteins: WizardProteinChoice[];
   carbs: WizardCarbChoice[];
+  soups?: WizardSoupChoice[];
   vegFruitMode: WizardVegFruitMode;
   favoriteProduce: string[];
   beverages: WizardBeverageChoice[];
@@ -101,6 +122,8 @@ export interface WizardFoodPreferences {
 export type WizardSchedulePattern = 'regular_work' | 'variable_shift' | 'flexible_home';
 export type WizardMealLocation = 'home' | 'work' | 'on_the_go';
 export type WizardWeekendMode = 'same_as_weekdays' | 'later_shifted' | 'flexible_unstructured';
+export type WizardMealCount = 1 | 2 | 3 | 4 | 5;
+export type WizardMenuVarietyMode = 'daily_variety' | 'same_daily';
 
 export interface WizardMealSlotConfig {
   id: string;
@@ -117,10 +140,13 @@ export interface WizardDailyRoutine {
   workStart: string;
   workEnd: string;
   middayLocation: WizardMealLocation;
-  mealCount: 2 | 3 | 4 | 5;
+  mealCount: WizardMealCount;
   slots: WizardMealSlotConfig[];
   weekendMode: WizardWeekendMode;
   includeOvernightFastingWindow: boolean;
+  menuVarietyMode?: WizardMenuVarietyMode;
+  pinnedSlotIndices?: number[];
+  pinnedSlotMeals?: Record<number, StructuredDietBlock>;
 }
 
 // ── Step 3: Food Access Types ─────────────────────────────────────────────────
@@ -151,6 +177,9 @@ export interface SmartWizardProfile {
   foodAccess: WizardAccessOption[];
   lastStep: 1 | 2 | 3 | 4 | 5;
   updatedAt: number;
+  lastAppliedAt?: number;
+  lastGenerationSeed?: number;
+  lastAppliedProfileId?: string;
 }
 
 // ── Step 4 & 5: Proposed Meal Block & Save Types ──────────────────────────────
@@ -164,6 +193,7 @@ export interface GeneratedWizardPlan {
   weekdayBlocks: WizardProposedBlock[];
   weekendBlocks: WizardProposedBlock[];
   weekendDayMode: 'structured' | 'unstructured';
+  dailyMenus: Record<DayKey, WizardProposedBlock[]>;
 }
 
 export interface WizardApprovalSummary {
@@ -175,12 +205,17 @@ export interface WizardApprovalSummary {
   totalCount: number;
 }
 
-export type WizardSaveDestination = 'new_profile' | 'today_only' | 'selected_weekdays';
+export type WizardSaveDestination =
+  | 'new_profile'
+  | 'today_only'
+  | 'selected_weekdays'
+  | 'renew_active_plan';
 
 export interface WizardSafeSaveOptions {
   destination: WizardSaveDestination;
   weekdayBlocks: StructuredDietBlock[];
   weekendBlocks?: StructuredDietBlock[];
+  dailyMenus?: Partial<Record<DayKey, StructuredDietBlock[]>>;
   weekendMode?: WizardWeekendMode;
   profileName?: string;
   profileDescription?: string;
@@ -246,7 +281,7 @@ export function minutesSinceWake(timeStr: string, wakeTime: string): number {
 export function computeDefaultSlotsForRoutine(
   wakeTime: string,
   sleepTime: string,
-  mealCount: 2 | 3 | 4 | 5,
+  mealCount: WizardMealCount,
   middayLocation: WizardMealLocation = 'work'
 ): WizardMealSlotConfig[] {
   const safeWake = isValidHHMM(wakeTime) ? wakeTime : '06:30';
@@ -255,6 +290,24 @@ export function computeDefaultSlotsForRoutine(
   const rawSleepOffset = minutesSinceWake(safeSleep, safeWake);
   // Active waking span clamped between 6h (360m) and 19h (1140m)
   const wakeSpan = Math.min(1140, Math.max(360, rawSleepOffset === 0 ? 960 : rawSleepOffset));
+
+  if (mealCount === 1) {
+    const singleOffset = Math.min(
+      Math.max(120, wakeSpan - 150),
+      Math.max(120, snapToQuarterHour(wakeSpan * 0.65))
+    );
+    const startTime = minutesToHHMM(wakeMin + singleOffset);
+    const endTime = calculateEndTimeFromStart(startTime, 45);
+    return [
+      {
+        id: 'wiz_slot_1',
+        mealType: 'dinner',
+        startTime,
+        endTime,
+        location: 'home',
+      },
+    ];
+  }
 
   const firstOffset = Math.min(90, Math.max(30, snapToQuarterHour(wakeSpan * 0.08)));
   const lastMealLead = Math.min(180, Math.max(90, snapToQuarterHour(wakeSpan * 0.16)));
@@ -360,6 +413,7 @@ export function createDefaultWizardProfile(): SmartWizardProfile {
     preferences: {
       proteins: ['chicken', 'fish', 'eggs'],
       carbs: ['rice', 'quinoa', 'oats'],
+      soups: [],
       vegFruitMode: 'variety',
       favoriteProduce: ['spinach', 'broccoli', 'berries', 'avocado'],
       beverages: ['water', 'tea', 'coffee'],
@@ -379,6 +433,8 @@ export function createDefaultWizardProfile(): SmartWizardProfile {
       slots: defaultSlots,
       weekendMode: 'same_as_weekdays',
       includeOvernightFastingWindow: false,
+      menuVarietyMode: 'daily_variety',
+      pinnedSlotIndices: [],
     },
     foodAccess: ['cook_at_home', 'bring_to_work'],
     lastStep: 1,
@@ -397,7 +453,7 @@ export function loadSmartWizardProfile(): SmartWizardProfile {
 
     const p = parsed.preferences || {};
     const r = parsed.routine || {};
-    const mealCount: 2 | 3 | 4 | 5 = [2, 3, 4, 5].includes(r.mealCount) ? r.mealCount : 3;
+    const mealCount: WizardMealCount = [1, 2, 3, 4, 5].includes(r.mealCount) ? r.mealCount : 3;
     const wakeTime = isValidHHMM(r.wakeTime) ? r.wakeTime : fallback.routine.wakeTime;
     const sleepTime = isValidHHMM(r.sleepTime) ? r.sleepTime : fallback.routine.sleepTime;
     const middayLocation: WizardMealLocation = ['home', 'work', 'on_the_go'].includes(r.middayLocation)
@@ -428,6 +484,28 @@ export function loadSmartWizardProfile(): SmartWizardProfile {
         ) as WizardAccessOption[])
       : [];
 
+    const validSoups: WizardSoupChoice[] = Array.isArray(p.soups)
+      ? (p.soups.filter((s: any) =>
+          (WIZARD_SOUP_OPTIONS as readonly string[]).includes(s)
+        ) as WizardSoupChoice[])
+      : [];
+
+    const validPinnedIndices: number[] = Array.isArray(r.pinnedSlotIndices)
+      ? r.pinnedSlotIndices.filter(
+          (idx: any) => typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < mealCount
+        )
+      : [];
+
+    const validPinnedMeals: Record<number, StructuredDietBlock> = {};
+    if (r.pinnedSlotMeals && typeof r.pinnedSlotMeals === 'object') {
+      for (const idx of validPinnedIndices) {
+        const rawBlk = r.pinnedSlotMeals[idx] ?? r.pinnedSlotMeals[String(idx)];
+        if (rawBlk && typeof rawBlk === 'object' && rawBlk.type !== 'kitchen_closed') {
+          validPinnedMeals[idx] = sanitiseBlock(rawBlk);
+        }
+      }
+    }
+
     const lastStep = [1, 2, 3, 4, 5].includes(parsed.lastStep) ? parsed.lastStep : 1;
 
     return {
@@ -435,6 +513,7 @@ export function loadSmartWizardProfile(): SmartWizardProfile {
       preferences: {
         proteins: Array.isArray(p.proteins) ? p.proteins : fallback.preferences.proteins,
         carbs: Array.isArray(p.carbs) ? p.carbs : fallback.preferences.carbs,
+        soups: validSoups,
         vegFruitMode: ['variety', 'greens_focused', 'simple_favorites'].includes(p.vegFruitMode)
           ? p.vegFruitMode
           : 'variety',
@@ -471,10 +550,20 @@ export function loadSmartWizardProfile(): SmartWizardProfile {
           ? r.weekendMode
           : 'same_as_weekdays',
         includeOvernightFastingWindow: Boolean(r.includeOvernightFastingWindow),
+        menuVarietyMode: r.menuVarietyMode === 'same_daily' ? 'same_daily' : 'daily_variety',
+        pinnedSlotIndices: validPinnedIndices,
+        ...(Object.keys(validPinnedMeals).length > 0 ? { pinnedSlotMeals: validPinnedMeals } : {}),
       },
       foodAccess: validAccess.length > 0 ? validAccess : fallback.foodAccess,
       lastStep,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      ...(typeof parsed.lastAppliedAt === 'number' ? { lastAppliedAt: parsed.lastAppliedAt } : {}),
+      ...(typeof parsed.lastGenerationSeed === 'number'
+        ? { lastGenerationSeed: parsed.lastGenerationSeed }
+        : {}),
+      ...(typeof parsed.lastAppliedProfileId === 'string' && parsed.lastAppliedProfileId
+        ? { lastAppliedProfileId: parsed.lastAppliedProfileId }
+        : {}),
     };
   } catch {
     return fallback;
@@ -496,6 +585,69 @@ export function saveSmartWizardProfile(profile: SmartWizardProfile): boolean {
   }
 }
 
+export function recordWizardPlanApplied(
+  profile: SmartWizardProfile,
+  generationSeed: number,
+  appliedProfileId?: string
+): SmartWizardProfile {
+  const pinnedIndices = profile.routine.pinnedSlotIndices || [];
+  let nextPinnedMeals: Record<number, StructuredDietBlock> | undefined = profile.routine.pinnedSlotMeals
+    ? { ...profile.routine.pinnedSlotMeals }
+    : undefined;
+
+  if (pinnedIndices.length > 0) {
+    try {
+      const store = loadDietStore();
+      const targetId = appliedProfileId || profile.lastAppliedProfileId || store.activeProfileId;
+      const targetProfile =
+        store.profiles.find(p => p.id === targetId) || getActiveProfile(store);
+      const monDay = targetProfile?.diet?.days?.find(d => d.dayKey === 'mon');
+      const monMeals = (monDay?.blocks || []).filter(b => b.type !== 'kitchen_closed');
+      const captured: Record<number, StructuredDietBlock> = { ...(nextPinnedMeals || {}) };
+      for (const idx of pinnedIndices) {
+        if (monMeals[idx]) {
+          captured[idx] = sanitiseBlock(monMeals[idx]);
+        }
+      }
+      if (Object.keys(captured).length > 0) {
+        nextPinnedMeals = captured;
+      }
+    } catch {
+      // Ignore storage read fallback errors
+    }
+  }
+
+  const updated: SmartWizardProfile = {
+    ...profile,
+    routine: {
+      ...profile.routine,
+      ...(nextPinnedMeals && Object.keys(nextPinnedMeals).length > 0
+        ? { pinnedSlotMeals: nextPinnedMeals }
+        : {}),
+    },
+    lastAppliedAt: Date.now(),
+    lastGenerationSeed: Math.max(0, Math.floor(generationSeed)),
+    ...(appliedProfileId ? { lastAppliedProfileId: appliedProfileId } : {}),
+    updatedAt: Date.now(),
+  };
+  saveSmartWizardProfile(updated);
+  return updated;
+}
+
+export function hasCompletedWizardSetup(profile?: SmartWizardProfile | null): boolean {
+  const p = profile ?? loadSmartWizardProfile();
+  return typeof p.lastAppliedAt === 'number' && p.lastAppliedAt > 0;
+}
+
+export function isWeeklyWizardRenewalDue(
+  profile?: SmartWizardProfile | null,
+  nowMs = Date.now()
+): boolean {
+  const p = profile ?? loadSmartWizardProfile();
+  if (typeof p.lastAppliedAt !== 'number' || p.lastAppliedAt <= 0) return false;
+  return nowMs - p.lastAppliedAt >= 7 * 24 * 60 * 60 * 1000;
+}
+
 // ── Curated Meal Catalog (Reuses Existing Stock Photography & i18n Keys) ─────
 
 interface CuratedWizardDish {
@@ -506,9 +658,11 @@ interface CuratedWizardDish {
   stockKey: MealStockKey;
   foodCategories: FoodCategoryKey[];
   foodSelections: FoodSelectionsMap;
+  soupPortion?: SoupPortionKey;
   items: string[];
   proteinTags: WizardProteinChoice[];
   carbTags: WizardCarbChoice[];
+  soupTags?: WizardSoupChoice[];
   containsDairy?: boolean;
   containsGluten?: boolean;
   containsNuts?: boolean;
@@ -736,12 +890,103 @@ const CURATED_WIZARD_DISHES: readonly CuratedWizardDish[] = [
       soups: ['chicken_soup'],
       vegetables: ['mixed_vegetables'],
     },
+    soupPortion: 'medium',
     items: ['Chicken Soup', 'Steamed Veggies'],
     proteinTags: ['chicken'],
     carbTags: ['minimal_carbs', 'rice'],
+    soupTags: ['chicken_soup', 'broth'],
     containsLandMeat: true,
     accessTags: ['cook_at_home', 'meal_prep', 'workplace_cafeteria', 'restaurant_takeaway'],
     searchKeywords: ['chicken', 'soup', 'broth', 'vegetables'],
+  },
+  {
+    id: 'cur_lentil_veg_soup',
+    mealTypes: ['lunch', 'dinner'],
+    nameKey: 'wiz_meal_lentil_veg_soup',
+    descKey: 'wiz_meal_lentil_veg_soup_desc',
+    stockKey: 'recovery_soup',
+    foodCategories: ['soups', 'protein', 'complex_carbs', 'vegetables', 'healthy_fats'],
+    foodSelections: {
+      soups: ['lentil_soup'],
+      protein: ['beans_legumes'],
+      complex_carbs: ['lentils'],
+      vegetables: ['carrot', 'spinach'],
+      healthy_fats: ['olive_oil'],
+    },
+    soupPortion: 'medium',
+    items: ['Steamed Veggies', 'Spinach', 'Olive Oil'],
+    proteinTags: ['plant_based'],
+    carbTags: ['minimal_carbs', 'quinoa'],
+    soupTags: ['lentil_soup', 'vegetable_soup'],
+    accessTags: ['cook_at_home', 'meal_prep', 'bring_to_work', 'workplace_cafeteria', 'restaurant_takeaway'],
+    isPortableOrQuick: true,
+    searchKeywords: ['lentil', 'lentils', 'soup', 'carrot', 'spinach', 'plant'],
+  },
+  {
+    id: 'cur_garden_veg_soup',
+    mealTypes: ['lunch', 'dinner'],
+    nameKey: 'wiz_meal_garden_veg_soup',
+    descKey: 'wiz_meal_garden_veg_soup_desc',
+    stockKey: 'recovery_soup',
+    foodCategories: ['soups', 'protein', 'vegetables'],
+    foodSelections: {
+      soups: ['vegetable_soup'],
+      protein: ['beans_legumes'],
+      vegetables: ['zucchini', 'carrot', 'spinach'],
+    },
+    soupPortion: 'medium',
+    items: ['Steamed Veggies', 'Zucchini', 'Spinach'],
+    proteinTags: ['plant_based'],
+    carbTags: ['minimal_carbs'],
+    soupTags: ['vegetable_soup', 'broth'],
+    accessTags: ['cook_at_home', 'meal_prep', 'bring_to_work', 'workplace_cafeteria', 'limited_cooking'],
+    isPortableOrQuick: true,
+    searchKeywords: ['vegetable', 'soup', 'broth', 'beans', 'zucchini', 'carrot', 'spinach', 'plant'],
+  },
+  {
+    id: 'cur_tomato_bean_soup',
+    mealTypes: ['lunch', 'dinner'],
+    nameKey: 'wiz_meal_tomato_bean_soup',
+    descKey: 'wiz_meal_tomato_bean_soup_desc',
+    stockKey: 'recovery_soup',
+    foodCategories: ['soups', 'protein', 'vegetables', 'healthy_fats'],
+    foodSelections: {
+      soups: ['tomato_soup'],
+      protein: ['beans_legumes'],
+      vegetables: ['tomato'],
+      healthy_fats: ['olive_oil'],
+    },
+    soupPortion: 'medium',
+    items: ['Steamed Veggies', 'Olive Oil'],
+    proteinTags: ['plant_based'],
+    carbTags: ['minimal_carbs'],
+    soupTags: ['tomato_soup', 'vegetable_soup'],
+    accessTags: ['cook_at_home', 'meal_prep', 'bring_to_work', 'workplace_cafeteria', 'restaurant_takeaway', 'limited_cooking'],
+    isPortableOrQuick: true,
+    searchKeywords: ['tomato', 'soup', 'beans', 'basil', 'garlic', 'plant'],
+  },
+  {
+    id: 'cur_chicken_noodle_soup',
+    mealTypes: ['lunch', 'dinner'],
+    nameKey: 'wiz_meal_chicken_noodle_soup',
+    descKey: 'wiz_meal_chicken_noodle_soup_desc',
+    stockKey: 'recovery_soup',
+    foodCategories: ['soups', 'protein', 'complex_carbs', 'vegetables'],
+    foodSelections: {
+      soups: ['noodle_soup', 'chicken_soup'],
+      protein: ['chicken'],
+      complex_carbs: ['whole_grain_pasta'],
+      vegetables: ['carrot', 'spinach'],
+    },
+    soupPortion: 'medium',
+    items: ['Chicken Soup', 'Pasta', 'Spinach'],
+    proteinTags: ['chicken'],
+    carbTags: ['whole_grain'],
+    soupTags: ['chicken_soup', 'noodle_soup'],
+    containsLandMeat: true,
+    containsGluten: true,
+    accessTags: ['cook_at_home', 'meal_prep', 'workplace_cafeteria', 'restaurant_takeaway'],
+    searchKeywords: ['chicken', 'noodle', 'pasta', 'wheat', 'soup', 'broth', 'carrot', 'spinach'],
   },
 
   // ── SNACKS ──
@@ -909,7 +1154,7 @@ function libraryMealRespectsRestrictions(
 
   const rests = prefs.restrictions || [];
   if (rests.includes('dairy_free') && /(yogurt|cheese|milk|dairy|whey)/.test(blob)) return false;
-  if (rests.includes('gluten_free') && /(bread|wheat|pasta|tortilla|wrap|crackers|toast)/.test(blob)) {
+  if (rests.includes('gluten_free') && /(bread|wheat|pasta|tortilla|wrap|crackers|toast|noodle)/.test(blob)) {
     return false;
   }
   if (rests.includes('nut_free') && /(almond|walnut|nut|peanut)/.test(blob)) return false;
@@ -1009,6 +1254,7 @@ function buildCandidatesForSlot(
   libraryMeals: PersonalMealLibraryItem[]
 ): ScoredCandidate[] {
   const { preferences, foodAccess } = profile;
+  const userSoups = preferences.soups || [];
   const avoidTokens = parseAvoidTokens(preferences);
   const candidates: ScoredCandidate[] = [];
 
@@ -1037,6 +1283,9 @@ function buildCandidatesForSlot(
     if (preferences.proteins.includes('greek_yogurt') && /(yogurt|cheese)/.test(lmBlob)) libScore += 12;
     if (preferences.proteins.includes('plant_based') && /(tofu|lentil|chickpea|bean|plant|vegan)/.test(lmBlob)) {
       libScore += 12;
+    }
+    if (userSoups.length > 0 && (lm.foodCategories.includes('soups') || /(soup|broth|stew)/.test(lmBlob))) {
+      libScore += 18;
     }
     for (const ct of preferences.carbs) {
       if (lmBlob.includes(ct.replace('whole_wheat_', ''))) libScore += 8;
@@ -1084,13 +1333,23 @@ function buildCandidatesForSlot(
   for (const d of finalPool) {
     let score = 10;
     let matchedProtein = false;
+    let matchedSoup = false;
+
     for (const pt of d.proteinTags) {
       if (preferences.proteins.includes(pt)) {
         score += 24;
         matchedProtein = true;
       }
     }
-    if (!matchedProtein && preferences.proteins.length > 0 && d.proteinTags.length > 0) {
+    if (userSoups.length > 0) {
+      if (d.soupTags && d.soupTags.some(st => userSoups.includes(st))) {
+        score += 28;
+        matchedSoup = true;
+      } else if (d.foodCategories.includes('soups')) {
+        score += 8;
+      }
+    }
+    if (!matchedProtein && !matchedSoup && preferences.proteins.length > 0 && d.proteinTags.length > 0) {
       score -= 10;
     }
     for (const ct of d.carbTags) {
@@ -1117,6 +1376,7 @@ function buildCandidatesForSlot(
       desc: d.descKey,
       foodCategories: [...d.foodCategories],
       foodSelections: JSON.parse(JSON.stringify(d.foodSelections)),
+      soupPortion: d.soupPortion,
       items: [...d.items],
       imageRef: { kind: 'stock_asset', stockKey: d.stockKey },
       accessTags: [...d.accessTags],
@@ -1128,24 +1388,113 @@ function buildCandidatesForSlot(
   return candidates.sort((a, b) => b.score - a.score);
 }
 
+interface DayGenerationContext {
+  dayOffset?: number;
+  prevDayBlocks?: WizardProposedBlock[];
+  pinnedBlocks?: WizardProposedBlock[];
+  pinnedSlotSet?: Set<number>;
+}
+
+function cloneProposedBlockForSlot(
+  source: WizardProposedBlock,
+  startTime: string,
+  endTime: string,
+  idPrefix: string
+): WizardProposedBlock {
+  const clonedBase = sanitiseBlock({
+    ...source,
+    id: `${idPrefix}_${generateBlockId()}`,
+    startTime,
+    endTime,
+    foodPhotos: source.foodPhotos ? source.foodPhotos.map(p => ({ ...p })) : undefined,
+    imageRef: source.imageRef ? cloneMealImageRef(source.imageRef) : undefined,
+    alternatives: source.alternatives
+      ? source.alternatives.map(a => cloneMealAlternative(a, true))
+      : undefined,
+  });
+  return {
+    ...clonedBase,
+    accessSuitability: source.accessSuitability,
+    backupAccessSuitability: source.backupAccessSuitability,
+  };
+}
+
 function generateBlocksForSlots(
   slots: WizardMealSlotConfig[],
   profile: SmartWizardProfile,
   libraryMeals: PersonalMealLibraryItem[],
   variantSeed: number,
   includeOvernightFasting: boolean,
-  wakeTime: string
+  wakeTime: string,
+  dayContext?: DayGenerationContext
 ): WizardProposedBlock[] {
   const usedMainKeys = new Set<string>();
   const generated: WizardProposedBlock[] = [];
+  const dayOffset = dayContext?.dayOffset ?? 0;
+  let soupUsedCount = 0;
 
   slots.forEach((slot, slotIdx) => {
+    // Honor user-pinned / repeated preferred meals across structured days and weekly renewals
+    const pinnedSource = dayContext?.pinnedSlotSet?.has(slotIdx)
+      ? dayContext.pinnedBlocks?.[slotIdx]
+      : undefined;
+
+    if (pinnedSource && pinnedSource.type !== 'kitchen_closed') {
+      const pinnedKey = pinnedSource.libraryMealId
+        ? `lib_${pinnedSource.libraryMealId}`
+        : pinnedSource.customText;
+      if (pinnedKey) usedMainKeys.add(pinnedKey);
+      if (pinnedSource.foodCategories?.includes('soups')) soupUsedCount++;
+      generated.push(
+        cloneProposedBlockForSlot(
+          pinnedSource,
+          slot.startTime,
+          slot.endTime,
+          `wiz_pin_${slotIdx + 1}`
+        )
+      );
+      return;
+    }
+
     const ranked = buildCandidatesForSlot(slot, profile, libraryMeals);
     const nonDuplicateRanked = ranked.filter(c => !usedMainKeys.has(c.key));
-    const mainPool = nonDuplicateRanked.length > 0 ? nonDuplicateRanked : ranked;
-    const pickIdx = (variantSeed + slotIdx * 0) % Math.min(Math.max(mainPool.length, 1), 3);
-    const mainChoice = mainPool[pickIdx] || mainPool[0];
-    if (mainChoice) usedMainKeys.add(mainChoice.key);
+    let mainPool = nonDuplicateRanked.length > 0 ? nonDuplicateRanked : ranked;
+
+    // Keep same-day variety balanced: avoid scheduling two soups on the same day unless user only chose soups
+    const onlySoupsChosen =
+      profile.preferences.proteins.length === 0 && (profile.preferences.soups?.length ?? 0) > 0;
+    if (soupUsedCount >= 1 && !onlySoupsChosen) {
+      const nonSoupPool = mainPool.filter(c => !c.foodCategories.includes('soups'));
+      if (nonSoupPool.length > 0) {
+        mainPool = nonSoupPool;
+      }
+    }
+
+    let mainChoice: ScoredCandidate;
+    if (dayOffset === 0) {
+      const topLimit = Math.min(Math.max(mainPool.length, 1), 5);
+      const pickIdx = variantSeed % topLimit;
+      mainChoice = mainPool[pickIdx] || mainPool[0];
+    } else {
+      const topPool = mainPool.slice(0, Math.min(Math.max(mainPool.length, 1), 6));
+      const prevBlk = dayContext?.prevDayBlocks?.[slotIdx];
+      const prevIdent = prevBlk?.libraryMealId
+        ? `lib_${prevBlk.libraryMealId}`
+        : prevBlk?.customText || '';
+      const variedPool =
+        topPool.length > 1 && prevIdent
+          ? topPool.filter(c => c.key !== prevIdent && c.name !== prevIdent)
+          : topPool;
+      const safeVaried = variedPool.length > 0 ? variedPool : topPool;
+      mainChoice = safeVaried[(variantSeed + dayOffset) % safeVaried.length] || mainPool[0];
+    }
+
+    if (mainChoice) {
+      usedMainKeys.add(mainChoice.key);
+      if (mainChoice.foodCategories.includes('soups')) {
+        soupUsedCount++;
+      }
+    }
 
     // Choose a distinct practical backup meal (preferring portable / quick assembly)
     const backupPool = ranked.filter(c => c.key !== mainChoice?.key);
@@ -1153,7 +1502,7 @@ function generateBlocksForSlots(
       (a, b) => Number(b.isPortableOrQuick) - Number(a.isPortableOrQuick) || b.score - a.score
     );
     const backupChoice =
-      sortedBackupPool[variantSeed % Math.max(sortedBackupPool.length, 1)] || mainChoice;
+      sortedBackupPool[(variantSeed + dayOffset) % Math.max(sortedBackupPool.length, 1)] || mainChoice;
 
     const mainSuitability = resolveSuitabilityForSlot(
       mainChoice.accessTags,
@@ -1252,8 +1601,8 @@ function generateBlocksForSlots(
 }
 
 /**
- * Generates a complete, editable daily structured eating schedule (plus weekend schedule)
- * grounded in the user's Food Preferences, Daily Routine, Food Access, and Personal Meal Library.
+ * Generates a complete, editable 7-day structured eating schedule (weekday + weekend + per-day menus)
+ * grounded in the user's Food Preferences, Soups, Daily Routine, Food Access, and Personal Meal Library.
  */
 export function generatePersonalizedWizardPlan(
   profile: SmartWizardProfile,
@@ -1261,6 +1610,9 @@ export function generatePersonalizedWizardPlan(
 ): GeneratedWizardPlan {
   const variantSeed = Math.max(0, Math.floor(options?.variantSeed ?? 0));
   const libraryMeals = options?.customLibraryMeals ?? listLibraryMeals();
+  const varietyMode: WizardMenuVarietyMode =
+    profile.routine.menuVarietyMode === 'same_daily' ? 'same_daily' : 'daily_variety';
+  const pinnedSlotSet = new Set<number>(profile.routine.pinnedSlotIndices || []);
 
   const validated = validateRoutineSlots(profile.routine.slots, profile.routine.wakeTime);
   const effectiveSlots = validated.valid
@@ -1272,27 +1624,166 @@ export function generatePersonalizedWizardPlan(
         profile.routine.middayLocation
       );
 
-  const weekdayBlocks = generateBlocksForSlots(
+  // Resolve locked meals for pinned slots so favorite/edited pinned meals stay preserved across regenerations and weekly renewals
+  const seedPinnedBlocks: WizardProposedBlock[] = [];
+  if (pinnedSlotSet.size > 0) {
+    const avoidTokens = parseAvoidTokens(profile.preferences);
+    let liveMonMeals: StructuredDietBlock[] = [];
+    if (hasCompletedWizardSetup(profile)) {
+      try {
+        const store = loadDietStore();
+        const targetProfile = profile.lastAppliedProfileId
+          ? store.profiles.find(p => p.id === profile.lastAppliedProfileId)
+          : getActiveProfile(store);
+        if (targetProfile) {
+          const monDay = targetProfile.diet.days.find(d => d.dayKey === 'mon');
+          liveMonMeals = (monDay?.blocks || []).filter(b => b.type !== 'kitchen_closed');
+        }
+      } catch {
+        liveMonMeals = [];
+      }
+    }
+
+    effectiveSlots.forEach((slot, idx) => {
+      if (!pinnedSlotSet.has(idx)) return;
+      const candidateSrc = liveMonMeals[idx] || profile.routine.pinnedSlotMeals?.[idx];
+      if (!candidateSrc || candidateSrc.type === 'kitchen_closed') return;
+
+      const curatedMatch = CURATED_WIZARD_DISHES.find(
+        (d: CuratedWizardDish) => d.nameKey === candidateSrc.customText
+      );
+      if (curatedMatch && !dishRespectsRestrictions(curatedMatch, profile.preferences, avoidTokens)) {
+        return;
+      }
+      if (
+        !curatedMatch &&
+        !libraryMealRespectsRestrictions(
+          {
+            id: candidateSrc.libraryMealId || candidateSrc.id,
+            name: candidateSrc.customText || '',
+            foodCategories: candidateSrc.foodCategories || [],
+            foodSelections: candidateSrc.foodSelections,
+            customFoods: candidateSrc.customFoods,
+            items: candidateSrc.items || [],
+            createdAt: 0,
+            updatedAt: 0,
+            useCount: 0,
+          },
+          profile.preferences,
+          avoidTokens
+        )
+      ) {
+        return;
+      }
+
+      const defaultSuitability: WizardAccessOption =
+        slot.location === 'work'
+          ? 'bring_to_work'
+          : slot.location === 'on_the_go'
+          ? 'restaurant_takeaway'
+          : 'cook_at_home';
+
+      seedPinnedBlocks[idx] = {
+        ...sanitiseBlock({
+          ...candidateSrc,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          type: slot.mealType,
+          mealType: slot.mealType,
+        }),
+        accessSuitability: curatedMatch
+          ? resolveSuitabilityForSlot(curatedMatch.accessTags, profile.foodAccess, slot.location)
+          : defaultSuitability,
+      };
+    });
+  }
+
+  const monBlocks = generateBlocksForSlots(
     effectiveSlots,
     profile,
     libraryMeals,
     variantSeed,
     profile.routine.includeOvernightFastingWindow,
-    profile.routine.wakeTime
+    profile.routine.wakeTime,
+    {
+      dayOffset: 0,
+      pinnedBlocks: seedPinnedBlocks.length > 0 ? seedPinnedBlocks : undefined,
+      pinnedSlotSet,
+    }
   );
 
+  const cloneDayList = (
+    src: WizardProposedBlock[],
+    prefix: string,
+    slotOverrides?: WizardMealSlotConfig[],
+    wakeOverride?: string
+  ): WizardProposedBlock[] =>
+    src.map((wb, idx) => {
+      if (slotOverrides && idx < slotOverrides.length) {
+        return cloneProposedBlockForSlot(
+          wb,
+          slotOverrides[idx].startTime,
+          slotOverrides[idx].endTime,
+          `${prefix}_${idx + 1}`
+        );
+      }
+      if (slotOverrides && wb.type === 'kitchen_closed' && slotOverrides.length > 0) {
+        const fStart = calculateEndTimeFromStart(
+          slotOverrides[slotOverrides.length - 1].endTime,
+          30
+        );
+        const fEnd = wakeOverride || profile.routine.wakeTime;
+        return cloneProposedBlockForSlot(wb, fStart, fEnd, `${prefix}_fast`);
+      }
+      return cloneProposedBlockForSlot(wb, wb.startTime, wb.endTime, `${prefix}_${idx + 1}`);
+    });
+
+  const dailyMenus = {} as Record<DayKey, WizardProposedBlock[]>;
+  dailyMenus.mon = monBlocks;
+
+  const weekdayOrder: DayKey[] = ['tue', 'wed', 'thu', 'fri'];
+  if (varietyMode === 'same_daily') {
+    for (const dk of weekdayOrder) {
+      dailyMenus[dk] = cloneDayList(monBlocks, `wiz_${dk}`);
+    }
+  } else {
+    let prevBlocks = monBlocks;
+    weekdayOrder.forEach((dk, idx) => {
+      const dayMenu = generateBlocksForSlots(
+        effectiveSlots,
+        profile,
+        libraryMeals,
+        variantSeed,
+        profile.routine.includeOvernightFastingWindow,
+        profile.routine.wakeTime,
+        {
+          dayOffset: idx + 1,
+          prevDayBlocks: prevBlocks,
+          pinnedBlocks: monBlocks,
+          pinnedSlotSet,
+        }
+      );
+      dailyMenus[dk] = dayMenu;
+      prevBlocks = dayMenu;
+    });
+  }
+
   if (profile.routine.weekendMode === 'flexible_unstructured') {
+    dailyMenus.sat = [];
+    dailyMenus.sun = [];
     return {
-      weekdayBlocks,
+      weekdayBlocks: monBlocks,
       weekendBlocks: [],
       weekendDayMode: 'unstructured',
+      dailyMenus,
     };
   }
 
   if (profile.routine.weekendMode === 'later_shifted') {
     const shiftedSlots: WizardMealSlotConfig[] = effectiveSlots.map(s => {
       const shiftedStart = calculateEndTimeFromStart(s.startTime, 60);
-      const origDur = ((timeToMinutes(s.endTime) - timeToMinutes(s.startTime)) % 1440 + 1440) % 1440 || 30;
+      const origDur =
+        (((timeToMinutes(s.endTime) - timeToMinutes(s.startTime)) % 1440) + 1440) % 1440 || 30;
       const shiftedEnd = calculateEndTimeFromStart(shiftedStart, origDur);
       return {
         ...s,
@@ -1305,43 +1796,88 @@ export function generatePersonalizedWizardPlan(
     const shiftedValid = validateRoutineSlots(shiftedSlots, shiftedWake);
     const safeWeekendSlots = shiftedValid.valid ? shiftedSlots : effectiveSlots;
 
-    // Clone weekday meal choices onto shifted weekend times so weekend keeps the same curated dishes
-    const weekendBlocks: WizardProposedBlock[] = weekdayBlocks.map((wb, idx) => {
-      if (idx < safeWeekendSlots.length) {
-        return {
-          ...wb,
-          id: `wiz_wknd_${idx + 1}_${generateBlockId()}`,
-          startTime: safeWeekendSlots[idx].startTime,
-          endTime: safeWeekendSlots[idx].endTime,
-          alternatives: wb.alternatives ? wb.alternatives.map(a => cloneMealAlternative(a, true)) : undefined,
-        };
-      }
-      return {
-        ...wb,
-        id: `wiz_wknd_fast_${generateBlockId()}`,
-        startTime: calculateEndTimeFromStart(
-          safeWeekendSlots[safeWeekendSlots.length - 1].endTime,
-          30
-        ),
-        endTime: shiftedWake,
-      };
-    });
+    if (varietyMode === 'same_daily') {
+      dailyMenus.sat = cloneDayList(monBlocks, 'wiz_wknd_sat', safeWeekendSlots, shiftedWake);
+      dailyMenus.sun = cloneDayList(monBlocks, 'wiz_wknd_sun', safeWeekendSlots, shiftedWake);
+    } else {
+      dailyMenus.sat = generateBlocksForSlots(
+        safeWeekendSlots,
+        profile,
+        libraryMeals,
+        variantSeed,
+        profile.routine.includeOvernightFastingWindow,
+        shiftedWake,
+        {
+          dayOffset: 5,
+          prevDayBlocks: dailyMenus.fri,
+          pinnedBlocks: monBlocks,
+          pinnedSlotSet,
+        }
+      );
+      dailyMenus.sun = generateBlocksForSlots(
+        safeWeekendSlots,
+        profile,
+        libraryMeals,
+        variantSeed,
+        profile.routine.includeOvernightFastingWindow,
+        shiftedWake,
+        {
+          dayOffset: 6,
+          prevDayBlocks: dailyMenus.sat,
+          pinnedBlocks: monBlocks,
+          pinnedSlotSet,
+        }
+      );
+    }
 
     return {
-      weekdayBlocks,
-      weekendBlocks,
+      weekdayBlocks: monBlocks,
+      weekendBlocks: dailyMenus.sat,
       weekendDayMode: 'structured',
+      dailyMenus,
     };
   }
 
+  // 'same_as_weekdays'
+  if (varietyMode === 'same_daily') {
+    dailyMenus.sat = cloneDayList(monBlocks, 'wiz_wknd_same_sat');
+    dailyMenus.sun = cloneDayList(monBlocks, 'wiz_wknd_same_sun');
+  } else {
+    dailyMenus.sat = generateBlocksForSlots(
+      effectiveSlots,
+      profile,
+      libraryMeals,
+      variantSeed,
+      profile.routine.includeOvernightFastingWindow,
+      profile.routine.wakeTime,
+      {
+        dayOffset: 5,
+        prevDayBlocks: dailyMenus.fri,
+        pinnedBlocks: monBlocks,
+        pinnedSlotSet,
+      }
+    );
+    dailyMenus.sun = generateBlocksForSlots(
+      effectiveSlots,
+      profile,
+      libraryMeals,
+      variantSeed,
+      profile.routine.includeOvernightFastingWindow,
+      profile.routine.wakeTime,
+      {
+        dayOffset: 6,
+        prevDayBlocks: dailyMenus.sat,
+        pinnedBlocks: monBlocks,
+        pinnedSlotSet,
+      }
+    );
+  }
+
   return {
-    weekdayBlocks,
-    weekendBlocks: weekdayBlocks.map((wb, idx) => ({
-      ...wb,
-      id: `wiz_wknd_same_${idx + 1}_${generateBlockId()}`,
-      alternatives: wb.alternatives ? wb.alternatives.map(a => cloneMealAlternative(a, true)) : undefined,
-    })),
+    weekdayBlocks: monBlocks,
+    weekendBlocks: dailyMenus.sat,
     weekendDayMode: 'structured',
+    dailyMenus,
   };
 }
 
@@ -1391,6 +1927,33 @@ function finalizeBlocksForPersistence(rawBlocks: StructuredDietBlock[]): Structu
   return sortBlocks(deepCloneBlocks(active));
 }
 
+function snapshotRecentHistoryBeforeTemplateUpdate(
+  diet: WeeklyStructuredDiet,
+  anchorTodayKey: string,
+  daysBack = 14
+): WeeklyStructuredDiet {
+  const parts = anchorTodayKey.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return diet;
+  let nextDiet = diet;
+
+  for (let offset = 1; offset <= daysBack; offset++) {
+    const pastDate = new Date(parts[0], parts[1] - 1, parts[2] - offset);
+    const pastKey = getLocalDateKey(pastDate);
+    if (nextDiet.historySnapshots && nextDiet.historySnapshots[pastKey]) continue;
+
+    const existingOverride = nextDiet.dateOverrides?.[pastKey];
+    const pastDayKey = dateKeyToDayKey(pastKey);
+    const currentTemplateDay =
+      existingOverride ||
+      nextDiet.days.find(d => d.dayKey === pastDayKey) ||
+      getDayPlanForDate(nextDiet, pastKey);
+
+    nextDiet = snapshotHistoryDate(nextDiet, pastKey, currentTemplateDay);
+  }
+
+  return nextDiet;
+}
+
 /**
  * Safely saves the user's confirmed Smart Wizard structure into `StructureDietStore`:
  * - NEVER silently overwrites an active weekly plan.
@@ -1399,10 +1962,10 @@ function finalizeBlocksForPersistence(rawBlocks: StructuredDietBlock[]): Structu
  *   Weekly Review, Book 1, and Book 2 stay synchronized automatically.
  */
 export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSafeSaveResult {
+  const hasDailyMenus = Boolean(
+    options.dailyMenus && Object.keys(options.dailyMenus).length > 0
+  );
   const confirmedWeekdayBlocks = finalizeBlocksForPersistence(options.weekdayBlocks);
-  if (confirmedWeekdayBlocks.length === 0) {
-    throw new Error('WIZARD_ERR_ALL_REJECTED');
-  }
 
   const todayKey = options.todayDateKey || getLocalDateKey();
   const todayDayKey = dateKeyToDayKey(todayKey);
@@ -1430,10 +1993,32 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
     return sortBlocks(deepCloneBlocks(synced.length > 0 ? synced : confirmedWeekdayBlocks));
   };
 
+  const resolveFinalBlocksForDay = (dk: DayKey): StructuredDietBlock[] => {
+    if (hasDailyMenus && Array.isArray(options.dailyMenus?.[dk])) {
+      return finalizeBlocksForPersistence(options.dailyMenus![dk]!);
+    }
+    const isWeekend = dk === 'sat' || dk === 'sun';
+    if (isWeekend && options.weekendMode === 'later_shifted') {
+      return buildFinalWeekendBlocks();
+    }
+    return deepCloneBlocks(confirmedWeekdayBlocks);
+  };
+
+  if (!hasDailyMenus && confirmedWeekdayBlocks.length === 0) {
+    throw new Error('WIZARD_ERR_ALL_REJECTED');
+  }
+
   if (options.destination === 'new_profile') {
     const cleanName = (options.profileName || '').trim();
     if (!cleanName) {
       throw new Error('WIZARD_ERR_PROFILE_NAME');
+    }
+
+    const structuredDayCounts = DAY_KEYS.filter(
+      dk => !((dk === 'sat' || dk === 'sun') && options.weekendMode === 'flexible_unstructured')
+    ).map(dk => resolveFinalBlocksForDay(dk).length);
+    if (structuredDayCounts.every(cnt => cnt === 0)) {
+      throw new Error('WIZARD_ERR_ALL_REJECTED');
     }
 
     const created = createCustomProfile({
@@ -1442,6 +2027,7 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
     });
 
     let nextDiet = getActiveProfile(loadDietStore()).diet;
+    let maxBlocksCount = 0;
     for (const dk of DAY_KEYS) {
       const isWeekend = dk === 'sat' || dk === 'sun';
       if (isWeekend && options.weekendMode === 'flexible_unstructured') {
@@ -1450,17 +2036,13 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
           mode: 'unstructured',
           blocks: [],
         }));
-      } else if (isWeekend && options.weekendMode === 'later_shifted') {
-        nextDiet = updateDayPlan(nextDiet, dk, d => ({
-          ...d,
-          mode: 'structured',
-          blocks: buildFinalWeekendBlocks(),
-        }));
       } else {
+        const dayBlocks = resolveFinalBlocksForDay(dk);
+        maxBlocksCount = Math.max(maxBlocksCount, dayBlocks.length);
         nextDiet = updateDayPlan(nextDiet, dk, d => ({
           ...d,
           mode: 'structured',
-          blocks: deepCloneBlocks(confirmedWeekdayBlocks),
+          blocks: dayBlocks,
         }));
       }
     }
@@ -1469,26 +2051,99 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
     const updatedActive = getActiveProfile(loadDietStore());
     return {
       destination: 'new_profile',
-      savedBlocksCount: confirmedWeekdayBlocks.length,
+      savedBlocksCount: maxBlocksCount || confirmedWeekdayBlocks.length,
       createdProfile: updatedActive.id === created.id ? updatedActive : created,
       updatedDays: [...DAY_KEYS],
     };
   }
 
   if (options.destination === 'today_only') {
+    const todayBlocks = resolveFinalBlocksForDay(todayDayKey);
+    if (todayBlocks.length === 0) {
+      throw new Error('WIZARD_ERR_ALL_REJECTED');
+    }
     const currentWeekly = loadWeeklyDiet();
     const dayIdx = DAY_KEYS.indexOf(todayDayKey);
     const nextWeekly = setDateOverride(currentWeekly, todayKey, {
       dayKey: todayDayKey,
       dayOfWeek: dayIdx >= 0 ? dayIdx : 0,
       mode: 'structured',
-      blocks: deepCloneBlocks(confirmedWeekdayBlocks),
+      blocks: todayBlocks,
     });
     saveWeeklyDiet(nextWeekly);
     return {
       destination: 'today_only',
-      savedBlocksCount: confirmedWeekdayBlocks.length,
+      savedBlocksCount: todayBlocks.length,
       todayDateKey: todayKey,
+    };
+  }
+
+  if (options.destination === 'renew_active_plan') {
+    const structuredDayCounts = DAY_KEYS.filter(
+      dk => !((dk === 'sat' || dk === 'sun') && options.weekendMode === 'flexible_unstructured')
+    ).map(dk => resolveFinalBlocksForDay(dk).length);
+    if (structuredDayCounts.every(cnt => cnt === 0)) {
+      throw new Error('WIZARD_ERR_ALL_REJECTED');
+    }
+
+    let nextWeekly = loadWeeklyDiet();
+    // Freeze historical past dates BEFORE updating recurring weekly templates
+    nextWeekly = snapshotRecentHistoryBeforeTemplateUpdate(nextWeekly, todayKey, 14);
+
+    // If user chose NOT to overwrite Today's ongoing plan, preserve Today's pre-renewal plan as a dateOverride
+    if (options.alsoApplyToToday === false && !nextWeekly.dateOverrides?.[todayKey]) {
+      const preRenewalToday =
+        nextWeekly.days.find(d => d.dayKey === todayDayKey) ||
+        getDayPlanForDate(nextWeekly, todayKey);
+      nextWeekly = setDateOverride(nextWeekly, todayKey, preRenewalToday);
+    }
+
+    let maxBlocksCount = 0;
+    for (const dk of DAY_KEYS) {
+      const isWeekend = dk === 'sat' || dk === 'sun';
+      if (isWeekend && options.weekendMode === 'flexible_unstructured') {
+        nextWeekly = updateDayPlan(nextWeekly, dk, d => ({
+          ...d,
+          mode: 'unstructured',
+          blocks: [],
+        }));
+      } else {
+        const dayBlocks = resolveFinalBlocksForDay(dk);
+        maxBlocksCount = Math.max(maxBlocksCount, dayBlocks.length);
+        nextWeekly = updateDayPlan(nextWeekly, dk, d => ({
+          ...d,
+          mode: 'structured',
+          blocks: dayBlocks,
+        }));
+      }
+    }
+
+    if (options.alsoApplyToToday !== false && nextWeekly.dateOverrides?.[todayKey]) {
+      const isWeekendToday = todayDayKey === 'sat' || todayDayKey === 'sun';
+      const dayIdx = DAY_KEYS.indexOf(todayDayKey);
+      if (isWeekendToday && options.weekendMode === 'flexible_unstructured') {
+        nextWeekly = setDateOverride(nextWeekly, todayKey, {
+          dayKey: todayDayKey,
+          dayOfWeek: dayIdx >= 0 ? dayIdx : 0,
+          mode: 'unstructured',
+          blocks: [],
+        });
+      } else {
+        nextWeekly = setDateOverride(nextWeekly, todayKey, {
+          dayKey: todayDayKey,
+          dayOfWeek: dayIdx >= 0 ? dayIdx : 0,
+          mode: 'structured',
+          blocks: resolveFinalBlocksForDay(todayDayKey),
+        });
+      }
+    }
+
+    saveWeeklyDiet(nextWeekly);
+    return {
+      destination: 'renew_active_plan',
+      savedBlocksCount: maxBlocksCount || confirmedWeekdayBlocks.length,
+      updatedDays: [...DAY_KEYS],
+      todayDateKey: options.alsoApplyToToday !== false ? todayKey : undefined,
     };
   }
 
@@ -1498,7 +2153,19 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
     throw new Error('WIZARD_ERR_NO_WEEKDAYS');
   }
 
+  const activeTargetCounts = daysToUpdate
+    .filter(
+      dk => !((dk === 'sat' || dk === 'sun') && options.weekendMode === 'flexible_unstructured')
+    )
+    .map(dk => resolveFinalBlocksForDay(dk).length);
+  if (activeTargetCounts.length > 0 && activeTargetCounts.every(cnt => cnt === 0)) {
+    throw new Error('WIZARD_ERR_ALL_REJECTED');
+  }
+
   let nextWeekly = loadWeeklyDiet();
+  nextWeekly = snapshotRecentHistoryBeforeTemplateUpdate(nextWeekly, todayKey, 14);
+
+  let maxBlocksCount = 0;
   for (const dk of daysToUpdate) {
     const isWeekend = dk === 'sat' || dk === 'sun';
     if (isWeekend && options.weekendMode === 'flexible_unstructured') {
@@ -1507,17 +2174,13 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
         mode: 'unstructured',
         blocks: [],
       }));
-    } else if (isWeekend && options.weekendMode === 'later_shifted') {
-      nextWeekly = updateDayPlan(nextWeekly, dk, d => ({
-        ...d,
-        mode: 'structured',
-        blocks: buildFinalWeekendBlocks(),
-      }));
     } else {
+      const dayBlocks = resolveFinalBlocksForDay(dk);
+      maxBlocksCount = Math.max(maxBlocksCount, dayBlocks.length);
       nextWeekly = updateDayPlan(nextWeekly, dk, d => ({
         ...d,
         mode: 'structured',
-        blocks: deepCloneBlocks(confirmedWeekdayBlocks),
+        blocks: dayBlocks,
       }));
     }
   }
@@ -1533,15 +2196,11 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
         blocks: [],
       });
     } else {
-      const blocksForToday =
-        isWeekendToday && options.weekendMode === 'later_shifted'
-          ? buildFinalWeekendBlocks()
-          : deepCloneBlocks(confirmedWeekdayBlocks);
       nextWeekly = setDateOverride(nextWeekly, todayKey, {
         dayKey: todayDayKey,
         dayOfWeek: dayIdx >= 0 ? dayIdx : 0,
         mode: 'structured',
-        blocks: blocksForToday,
+        blocks: resolveFinalBlocksForDay(todayDayKey),
       });
     }
   }
@@ -1549,7 +2208,7 @@ export function applyWizardPlanSafely(options: WizardSafeSaveOptions): WizardSaf
   saveWeeklyDiet(nextWeekly);
   return {
     destination: 'selected_weekdays',
-    savedBlocksCount: confirmedWeekdayBlocks.length,
+    savedBlocksCount: maxBlocksCount || confirmedWeekdayBlocks.length,
     updatedDays: [...daysToUpdate],
     todayDateKey: options.alsoApplyToToday ? todayKey : undefined,
   };

@@ -14,8 +14,12 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from '../i18n';
 import {
   DAY_KEYS,
+  applyAlternativeTextToBlock,
   calculateEndTimeFromStart,
+  cloneMealAlternative,
+  cloneMealImageRef,
   dateKeyToDayKey,
+  getBlockAlternativeDescription,
   getBlockPhotos,
   getBlockPrimaryDescription,
   getLocalDateKey,
@@ -66,6 +70,7 @@ import {
   generatePersonalizedWizardPlan,
   isOvernightWakeSleep,
   loadSmartWizardProfile,
+  recordWizardPlanApplied,
   saveSmartWizardProfile,
   summarizeWizardApprovals,
   validateRoutineSlots,
@@ -73,21 +78,26 @@ import {
   type WizardAccessOption,
   type WizardBeverageChoice,
   type WizardCarbChoice,
+  type WizardMealCount,
   type WizardMealLocation,
+  type WizardMenuVarietyMode,
   type WizardProposedBlock,
   type WizardProteinChoice,
   type WizardRestrictionChoice,
   type WizardSaveDestination,
   type WizardSafeSaveResult,
   type WizardSchedulePattern,
+  type WizardSoupChoice,
   type WizardVegFruitMode,
   type WizardWeekendMode,
 } from '../utils/smartDietWizardEngine';
+import { resolveMealRecipe } from '../utils/mealRecipes';
 import { PersonalMealLibraryModal } from './PersonalMealLibraryModal';
 import './SmartDietWizardModal.css';
 
 export interface SmartDietWizardModalProps {
   isOpen: boolean;
+  initialMode?: 'standard' | 'weekly_renewal';
   onClose: () => void;
   onPlanSaved: (result: WizardSafeSaveResult, toastMessage: string) => void;
 }
@@ -117,6 +127,19 @@ const CARB_OPTIONS: Array<{
   { key: 'whole_grain', labelKey: 'wiz_carb_whole_grain', icon: '🥖' },
   { key: 'oats', labelKey: 'wiz_carb_oats', icon: '🥣' },
   { key: 'minimal_carbs', labelKey: 'wiz_carb_minimal', icon: '🥬' },
+];
+
+const SOUP_OPTIONS: Array<{
+  key: WizardSoupChoice;
+  labelKey: string;
+  icon: string;
+}> = [
+  { key: 'chicken_soup', labelKey: 'sdb_food_opt_chicken_soup', icon: '🍲' },
+  { key: 'vegetable_soup', labelKey: 'sdb_food_opt_vegetable_soup', icon: '🥣' },
+  { key: 'lentil_soup', labelKey: 'sdb_food_opt_lentil_soup', icon: '🫘' },
+  { key: 'tomato_soup', labelKey: 'sdb_food_opt_tomato_soup', icon: '🍅' },
+  { key: 'noodle_soup', labelKey: 'sdb_food_opt_noodle_soup', icon: '🍜' },
+  { key: 'broth', labelKey: 'sdb_food_opt_broth', icon: '🍵' },
 ];
 
 const PRODUCE_FAVORITES: Array<{ key: string; labelKey: string }> = [
@@ -214,6 +237,7 @@ function getMealTypeIcon(typeStr?: string): string {
 
 export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   isOpen,
+  initialMode = 'standard',
   onClose,
   onPlanSaved,
 }) => {
@@ -221,10 +245,24 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   const [profile, setProfile] = useState<SmartWizardProfile>(() => loadSmartWizardProfile());
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [highestVisitedStep, setHighestVisitedStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [isRenewalSession, setIsRenewalSession] = useState(false);
 
   const [variantSeed, setVariantSeed] = useState(0);
   const [proposedWeekdayBlocks, setProposedWeekdayBlocks] = useState<WizardProposedBlock[]>([]);
   const [proposedWeekendBlocks, setProposedWeekendBlocks] = useState<WizardProposedBlock[]>([]);
+  const [proposedDailyMenus, setProposedDailyMenus] = useState<
+    Record<DayKey, WizardProposedBlock[]>
+  >(() => ({
+    mon: [],
+    tue: [],
+    wed: [],
+    thu: [],
+    fri: [],
+    sat: [],
+    sun: [],
+  }));
+  const [selectedWizardDay, setSelectedWizardDay] = useState<DayKey>('mon');
+  const [expandedRecipeIds, setExpandedRecipeIds] = useState<Record<string, boolean>>({});
   const [step4Tab, setStep4Tab] = useState<'daily' | 'weekend' | 'overview'>('daily');
   const [summaryExpanded, setSummaryExpanded] = useState(false);
 
@@ -246,6 +284,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   const [editingMealId, setEditingMealId] = useState<string | null>(null);
   const [editMealName, setEditMealName] = useState('');
   const [editOriginalResolvedName, setEditOriginalResolvedName] = useState('');
+  const [editAlternativeText, setEditAlternativeText] = useState('');
   const [editStartTime, setEditStartTime] = useState('08:00');
   const [editEndTime, setEditEndTime] = useState('08:30');
   const [editMealType, setEditMealType] = useState<MealTypeKey>('breakfast');
@@ -267,20 +306,45 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
   const bodyScrollRef = useRef<HTMLDivElement>(null);
 
+  const triggerGeneratePlan = (seed = 0, sourceProfile = profile) => {
+    const generated = generatePersonalizedWizardPlan(sourceProfile, { variantSeed: seed });
+    setProposedDailyMenus(generated.dailyMenus);
+    setProposedWeekdayBlocks(generated.weekdayBlocks);
+    setProposedWeekendBlocks(generated.weekendBlocks);
+    setExpandedRecipeIds({});
+    setStep4Tab('daily');
+  };
+
   // Re-hydrate saved wizard profile on open
   useEffect(() => {
     if (!isOpen) return;
     const loaded = loadSmartWizardProfile();
     setProfile(loaded);
-    setStep(1);
-    setHighestVisitedStep(1);
-    setVariantSeed(0);
-    setSaveDestination('new_profile');
+    setSelectedWizardDay('mon');
+    setExpandedRecipeIds({});
     setNewProfileName(t.wiz_dest_profile_name_default);
     setSaveError('');
     setWizardToast('');
     setEditingMealId(null);
-  }, [isOpen, t.wiz_dest_profile_name_default]);
+
+    if (initialMode === 'weekly_renewal') {
+      const nextSeed = (loaded.lastGenerationSeed ?? 0) + 1;
+      setIsRenewalSession(true);
+      setVariantSeed(nextSeed);
+      setStep(4);
+      setHighestVisitedStep(5);
+      setSaveDestination('renew_active_plan');
+      setAlsoApplyToToday(true);
+      triggerGeneratePlan(nextSeed, loaded);
+    } else {
+      setIsRenewalSession(false);
+      setStep(1);
+      setHighestVisitedStep(1);
+      setVariantSeed(0);
+      setSaveDestination('new_profile');
+      setAlsoApplyToToday(true);
+    }
+  }, [isOpen, initialMode, t.wiz_dest_profile_name_default]);
 
   // Persist profile edits automatically
   const updateProfile = (updater: (prev: SmartWizardProfile) => SmartWizardProfile) => {
@@ -296,7 +360,12 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     if (!isOpen) return;
     let active = true;
     const allPhotos: FoodPhotoMetadata[] = [];
-    for (const b of [...proposedWeekdayBlocks, ...proposedWeekendBlocks]) {
+    const allProposed = [
+      ...Object.values(proposedDailyMenus).flat(),
+      ...proposedWeekdayBlocks,
+      ...proposedWeekendBlocks,
+    ];
+    for (const b of allProposed) {
       allPhotos.push(...getBlockPhotos(b));
       for (const alt of b.alternatives || []) {
         allPhotos.push(...getBlockPhotos(alt));
@@ -327,7 +396,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, proposedWeekdayBlocks, proposedWeekendBlocks, editPhotos, photoUrls]);
+  }, [isOpen, proposedDailyMenus, proposedWeekdayBlocks, proposedWeekendBlocks, editPhotos, photoUrls]);
 
   const showTransientToast = (msg: string) => {
     setWizardToast(msg);
@@ -340,13 +409,6 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     () => validateRoutineSlots(profile.routine.slots, profile.routine.wakeTime),
     [profile.routine.slots, profile.routine.wakeTime]
   );
-
-  const triggerGeneratePlan = (seed = 0, sourceProfile = profile) => {
-    const generated = generatePersonalizedWizardPlan(sourceProfile, { variantSeed: seed });
-    setProposedWeekdayBlocks(generated.weekdayBlocks);
-    setProposedWeekendBlocks(generated.weekendBlocks);
-    setStep4Tab('daily');
-  };
 
   const goToStep = (target: 1 | 2 | 3 | 4 | 5) => {
     if (target >= 4 && proposedWeekdayBlocks.length === 0) {
@@ -400,6 +462,20 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     });
   };
 
+  const toggleSoupChoice = (key: WizardSoupChoice) => {
+    updateProfile(prev => {
+      const currentSoups = prev.preferences.soups || [];
+      const has = currentSoups.includes(key);
+      const nextList = has
+        ? currentSoups.filter(x => x !== key)
+        : [...currentSoups, key];
+      return {
+        ...prev,
+        preferences: { ...prev.preferences, soups: nextList },
+      };
+    });
+  };
+
   const toggleProduce = (key: string) => {
     updateProfile(prev => {
       const has = prev.preferences.favoriteProduce.includes(key);
@@ -448,20 +524,33 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   };
 
   // ── Step 2 Handlers ──
-  const handleMealCountChange = (count: 2 | 3 | 4 | 5) => {
-    updateProfile(prev => ({
-      ...prev,
-      routine: {
-        ...prev.routine,
-        mealCount: count,
-        slots: computeDefaultSlotsForRoutine(
-          prev.routine.wakeTime,
-          prev.routine.sleepTime,
-          count,
-          prev.routine.middayLocation
-        ),
-      },
-    }));
+  const handleMealCountChange = (count: WizardMealCount) => {
+    updateProfile(prev => {
+      const nextPinnedMeals: Record<number, any> = {};
+      if (prev.routine.pinnedSlotMeals) {
+        for (const [k, v] of Object.entries(prev.routine.pinnedSlotMeals)) {
+          const numIdx = Number(k);
+          if (Number.isInteger(numIdx) && numIdx >= 0 && numIdx < count && v) {
+            nextPinnedMeals[numIdx] = v;
+          }
+        }
+      }
+      return {
+        ...prev,
+        routine: {
+          ...prev.routine,
+          mealCount: count,
+          pinnedSlotIndices: (prev.routine.pinnedSlotIndices || []).filter(i => i < count),
+          pinnedSlotMeals: nextPinnedMeals,
+          slots: computeDefaultSlotsForRoutine(
+            prev.routine.wakeTime,
+            prev.routine.sleepTime,
+            count,
+            prev.routine.middayLocation
+          ),
+        },
+      };
+    });
   };
 
   const handleAutoSpaceSlots = () => {
@@ -488,7 +577,10 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
         if (i !== idx) return s;
         const updated = { ...s, ...patch };
         if (patch.startTime && !patch.endTime) {
-          updated.endTime = calculateEndTimeFromStart(patch.startTime, 30);
+          updated.endTime = calculateEndTimeFromStart(
+            patch.startTime,
+            prev.routine.mealCount === 1 ? 45 : 30
+          );
         }
         return updated;
       });
@@ -497,6 +589,93 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
         routine: { ...prev.routine, slots: nextSlots },
       };
     });
+  };
+
+  const handleSetVarietyMode = (mode: WizardMenuVarietyMode) => {
+    const nextProfile: SmartWizardProfile = {
+      ...profile,
+      routine: {
+        ...profile.routine,
+        menuVarietyMode: mode,
+      },
+    };
+    setProfile(nextProfile);
+    saveSmartWizardProfile(nextProfile);
+    if (mode === 'same_daily') {
+      setSelectedWizardDay('mon');
+    }
+    triggerGeneratePlan(variantSeed, nextProfile);
+  };
+
+  const handleTogglePinSlot = (slotIdx: number, currentBlock: WizardProposedBlock) => {
+    const curPinned = profile.routine.pinnedSlotIndices || [];
+    const isAlreadyPinned = curPinned.includes(slotIdx);
+    const nextPinned = isAlreadyPinned
+      ? curPinned.filter(i => i !== slotIdx)
+      : [...curPinned, slotIdx].sort((a, b) => a - b);
+
+    const nextPinnedMeals = { ...(profile.routine.pinnedSlotMeals || {}) };
+    if (isAlreadyPinned) {
+      delete nextPinnedMeals[slotIdx];
+    } else {
+      nextPinnedMeals[slotIdx] = sanitiseBlock(currentBlock);
+    }
+
+    const nextProfile: SmartWizardProfile = {
+      ...profile,
+      routine: {
+        ...profile.routine,
+        pinnedSlotIndices: nextPinned,
+        pinnedSlotMeals: nextPinnedMeals,
+      },
+    };
+    setProfile(nextProfile);
+    saveSmartWizardProfile(nextProfile);
+
+    if (!isAlreadyPinned) {
+      // Propagate this favorite meal across all structured days in this slot while keeping each day's time window
+      setProposedDailyMenus(prevMenus => {
+        const nextMenus = { ...prevMenus };
+        for (const dk of DAY_KEYS) {
+          const dayList = nextMenus[dk] || [];
+          if (dayList.length === 0 || !dayList[slotIdx]) continue;
+          const targetSlotBlk = dayList[slotIdx];
+          nextMenus[dk] = dayList.map((b, idx) => {
+            if (idx !== slotIdx) return b;
+            return {
+              ...currentBlock,
+              id: targetSlotBlk.id,
+              startTime: targetSlotBlk.startTime,
+              endTime: targetSlotBlk.endTime,
+              foodPhotos: currentBlock.foodPhotos
+                ? currentBlock.foodPhotos.map(p => ({ ...p }))
+                : undefined,
+              imageRef: currentBlock.imageRef
+                ? cloneMealImageRef(currentBlock.imageRef)
+                : undefined,
+              alternatives: currentBlock.alternatives
+                ? currentBlock.alternatives.map(a => cloneMealAlternative(a, true))
+                : undefined,
+            };
+          });
+        }
+        setProposedWeekdayBlocks(nextMenus.mon || []);
+        setProposedWeekendBlocks(nextMenus.sat || []);
+        return nextMenus;
+      });
+    } else {
+      // Unpinned: restore daily variety on other days while preserving current day's block
+      const regenerated = generatePersonalizedWizardPlan(nextProfile, { variantSeed });
+      setProposedDailyMenus(prevMenus => {
+        const merged = { ...regenerated.dailyMenus };
+        if (prevMenus[selectedWizardDay]?.length) {
+          merged[selectedWizardDay] = prevMenus[selectedWizardDay];
+        }
+        setProposedWeekdayBlocks(merged.mon || []);
+        setProposedWeekendBlocks(merged.sat || []);
+        return merged;
+      });
+    }
   };
 
   // ── Step 3 Handlers ──
@@ -520,34 +699,77 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     triggerGeneratePlan(nextSeed, profile);
   };
 
-  // Synchronizes Step 5 review edits (Accept / Modify / Reject / Swap / From Library)
-  // across both weekday and weekend proposed slots while preserving shifted weekend times.
+  // Synchronizes review edits across dailyMenus (propagating across days when same_daily or when slot is pinned)
   const applyReviewUpdate = (
     mapper: (b: WizardProposedBlock, idx: number) => WizardProposedBlock
   ) => {
-    setProposedWeekdayBlocks(prevWeekday => {
-      const nextWeekday = prevWeekday.map((b, idx) => mapper(b, idx));
-      setProposedWeekendBlocks(prevWeekend => {
-        if (prevWeekend.length === 0) return prevWeekend;
-        return prevWeekend.map((wb, idx) => {
-          const updatedWd = nextWeekday[idx];
-          const prevWd = prevWeekday[idx];
-          if (!updatedWd || !prevWd || updatedWd === prevWd) return wb;
-          return {
-            ...updatedWd,
-            id: wb.id,
-            startTime:
-              profile.routine.weekendMode === 'later_shifted'
-                ? wb.startTime
-                : updatedWd.startTime,
-            endTime:
-              profile.routine.weekendMode === 'later_shifted'
-                ? wb.endTime
-                : updatedWd.endTime,
-          };
+    const isSameDaily = profile.routine.menuVarietyMode === 'same_daily';
+    const pinnedSet = new Set<number>(profile.routine.pinnedSlotIndices || []);
+
+    setProposedDailyMenus(prevMenus => {
+      const nextMenus = { ...prevMenus };
+      let changedSlotIdx = -1;
+      let changedUpdatedBlock: WizardProposedBlock | null = null;
+
+      for (const dk of DAY_KEYS) {
+        const list = prevMenus[dk] || [];
+        nextMenus[dk] = list.map((b, idx) => {
+          const updated = mapper(b, idx);
+          if (updated !== b) {
+            changedSlotIdx = idx;
+            changedUpdatedBlock = updated;
+          }
+          return updated;
         });
-      });
-      return nextWeekday;
+      }
+
+      // Propagate across all structured days if same_daily mode or if that slot is pinned
+      if (
+        changedUpdatedBlock &&
+        changedSlotIdx >= 0 &&
+        (isSameDaily || pinnedSet.has(changedSlotIdx))
+      ) {
+        const refBlk: WizardProposedBlock = changedUpdatedBlock;
+        if (pinnedSet.has(changedSlotIdx)) {
+          const syncedPinnedMeals = {
+            ...(profile.routine.pinnedSlotMeals || {}),
+            [changedSlotIdx]: sanitiseBlock(refBlk),
+          };
+          const syncedProfile: SmartWizardProfile = {
+            ...profile,
+            routine: {
+              ...profile.routine,
+              pinnedSlotMeals: syncedPinnedMeals,
+            },
+          };
+          setProfile(syncedProfile);
+          saveSmartWizardProfile(syncedProfile);
+        }
+        for (const dk of DAY_KEYS) {
+          const list = nextMenus[dk] || [];
+          if (!list[changedSlotIdx]) continue;
+          nextMenus[dk] = list.map((b, idx) => {
+            if (idx !== changedSlotIdx || b.id === refBlk.id) return b;
+            const keepWeekendShift =
+              (dk === 'sat' || dk === 'sun') && profile.routine.weekendMode === 'later_shifted';
+            return {
+              ...refBlk,
+              id: b.id,
+              startTime: keepWeekendShift ? b.startTime : refBlk.startTime,
+              endTime: keepWeekendShift ? b.endTime : refBlk.endTime,
+              foodPhotos: refBlk.foodPhotos ? refBlk.foodPhotos.map(p => ({ ...p })) : undefined,
+              imageRef: refBlk.imageRef ? cloneMealImageRef(refBlk.imageRef) : undefined,
+              alternatives: refBlk.alternatives
+                ? refBlk.alternatives.map(a => cloneMealAlternative(a, true))
+                : undefined,
+            };
+          });
+        }
+      }
+
+      setProposedWeekdayBlocks(nextMenus.mon || []);
+      setProposedWeekendBlocks(nextMenus.sat || []);
+      return nextMenus;
     });
   };
 
@@ -565,15 +787,23 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   };
 
   const handleAcceptAllPending = () => {
-    applyReviewUpdate(b =>
-      !b.approvalStatus || b.approvalStatus === 'pending'
-        ? {
-            ...setBlockApprovalStatus(b, 'accepted'),
-            accessSuitability: b.accessSuitability,
-            backupAccessSuitability: b.backupAccessSuitability,
-          }
-        : b
-    );
+    setProposedDailyMenus(prevMenus => {
+      const nextMenus = { ...prevMenus };
+      for (const dk of DAY_KEYS) {
+        nextMenus[dk] = (prevMenus[dk] || []).map(b =>
+          !b.approvalStatus || b.approvalStatus === 'pending'
+            ? {
+                ...setBlockApprovalStatus(b, 'accepted'),
+                accessSuitability: b.accessSuitability,
+                backupAccessSuitability: b.backupAccessSuitability,
+              }
+            : b
+        );
+      }
+      setProposedWeekdayBlocks(nextMenus.mon || []);
+      setProposedWeekendBlocks(nextMenus.sat || []);
+      return nextMenus;
+    });
   };
 
   const handleSwapProposedBackup = (blockId: string) => {
@@ -604,9 +834,12 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
   const openInlineMealEditor = (block: WizardProposedBlock) => {
     const resolvedTitle =
       getBlockPrimaryDescription(block, t as unknown as Record<string, any>) || '';
+    const resolvedAlt =
+      getBlockAlternativeDescription(block, t as unknown as Record<string, any>) || '';
     setEditingMealId(block.id);
     setEditMealName(resolvedTitle);
     setEditOriginalResolvedName(resolvedTitle.trim());
+    setEditAlternativeText(resolvedAlt);
     setEditStartTime(block.startTime);
     setEditEndTime(block.endTime);
     setEditMealType((block.mealType || 'lunch') as MealTypeKey);
@@ -639,7 +872,11 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
           ? rawPrevKey
           : trimmedName || b.customText;
 
-      const updatedBase = sanitiseBlock({
+      const prevResolvedAlt =
+        getBlockAlternativeDescription(b, t as unknown as Record<string, any>) || '';
+      const trimmedAlt = editAlternativeText.trim();
+
+      let updatedBase = sanitiseBlock({
         ...b,
         startTime: editStartTime,
         endTime: editEndTime,
@@ -656,6 +893,14 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
           : b.imageRef,
         approvalStatus: 'modified',
       });
+
+      if (trimmedAlt !== prevResolvedAlt.trim()) {
+        updatedBase = {
+          ...applyAlternativeTextToBlock(updatedBase, trimmedAlt),
+          approvalStatus: 'modified',
+        };
+      }
+
       return {
         ...updatedBase,
         accessSuitability: b.accessSuitability,
@@ -706,11 +951,24 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
     setLibraryPickerTarget(null);
   };
 
+  const isDailyVariety = profile.routine.menuVarietyMode !== 'same_daily';
+
   // ── Step 5 Final Safe Save ──
-  const approvalSummary = useMemo(
-    () => summarizeWizardApprovals(proposedWeekdayBlocks),
-    [proposedWeekdayBlocks]
-  );
+  const approvalSummary = useMemo(() => {
+    if (!isDailyVariety) {
+      return summarizeWizardApprovals(proposedWeekdayBlocks);
+    }
+    const allStructuredBlocks: WizardProposedBlock[] = [];
+    for (const dk of DAY_KEYS) {
+      if ((dk === 'sat' || dk === 'sun') && profile.routine.weekendMode === 'flexible_unstructured') {
+        continue;
+      }
+      allStructuredBlocks.push(...(proposedDailyMenus[dk] || []));
+    }
+    return summarizeWizardApprovals(
+      allStructuredBlocks.length > 0 ? allStructuredBlocks : proposedWeekdayBlocks
+    );
+  }, [isDailyVariety, proposedDailyMenus, proposedWeekdayBlocks, profile.routine.weekendMode]);
 
   const handleConfirmSaveStructure = () => {
     setSaveError('');
@@ -719,6 +977,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
         destination: saveDestination,
         weekdayBlocks: proposedWeekdayBlocks,
         weekendBlocks: proposedWeekendBlocks,
+        dailyMenus: proposedDailyMenus,
         weekendMode: profile.routine.weekendMode,
         profileName: newProfileName,
         profileDescription: t.wiz_subtitle,
@@ -727,8 +986,17 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
         todayDateKey: getLocalDateKey(),
       });
 
+      const updatedProfile = recordWizardPlanApplied(
+        profile,
+        variantSeed,
+        result.createdProfile?.id
+      );
+      setProfile(updatedProfile);
+
       const toast =
-        result.destination === 'new_profile'
+        result.destination === 'renew_active_plan'
+          ? t.wiz_saved_toast_renewed
+          : result.destination === 'new_profile'
           ? t.wiz_saved_toast_profile
           : result.destination === 'today_only'
           ? t.wiz_saved_toast_today
@@ -746,7 +1014,11 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
 
   if (!isOpen) return null;
 
-  const renderProposedMealCard = (block: WizardProposedBlock, isReviewStep: boolean) => {
+  const renderProposedMealCard = (
+    block: WizardProposedBlock,
+    isReviewStep: boolean,
+    slotIdx = 0
+  ) => {
     const isRejected = block.approvalStatus === 'rejected';
     const isFasting = block.type === 'kitchen_closed' || block.type === 'micro_fasting';
     const mealTypeLabel =
@@ -824,6 +1096,13 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
       ? (t[backupSuitMeta.suitKey as keyof typeof t] as string) || ''
       : '';
 
+    const recipe = !isFasting ? resolveMealRecipe(block, lang) : null;
+    const isRecipeOpen = Boolean(expandedRecipeIds[block.id]);
+    const isSlotPinned =
+      !isFasting &&
+      isDailyVariety &&
+      (profile.routine.pinnedSlotIndices || []).includes(slotIdx);
+
     return (
       <article
         key={block.id}
@@ -880,6 +1159,9 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                 <span className="wiz-suitability-pill">
                   <span aria-hidden="true">{suitMeta.icon}</span> {suitLabel}
                 </span>
+              )}
+              {isSlotPinned && (
+                <span className="wiz-pinned-pill">📌 {t.wiz_pinned_badge}</span>
               )}
               {block.libraryMealId && (
                 <span className="wiz-lib-pill">★ {t.sdb_vc_saved_library_badge}</span>
@@ -995,37 +1277,104 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
           </div>
         )}
 
-        {/* Review Step Contextual Library & Customize Toolbar */}
-        {isReviewStep && !isRejected && !isFasting && (
+        {/* Recipe, Repeat-Daily Pin & Contextual Library Toolbar */}
+        {!isRejected && !isFasting && (recipe || isDailyVariety || isReviewStep) && (
           <div className="wiz-card-tools">
-            <button
-              type="button"
-              id={`btn-wiz-save-lib-${block.id}`}
-              className="wiz-tool-chip"
-              onClick={() => handleSaveProposedToLibrary(block)}
-            >
-              ★ {t.sdb_vc_btn_save_library}
-            </button>
-            <button
-              type="button"
-              id={`btn-wiz-from-lib-${block.id}`}
-              className="wiz-tool-chip"
-              onClick={() =>
-                setLibraryPickerTarget({ blockId: block.id, mode: 'apply_to_block' })
-              }
-            >
-              📖 {t.sdb_vc_btn_replace_library}
-            </button>
-            <button
-              type="button"
-              id={`btn-wiz-add-alt-lib-${block.id}`}
-              className="wiz-tool-chip"
-              onClick={() =>
-                setLibraryPickerTarget({ blockId: block.id, mode: 'add_alternative' })
-              }
-            >
-              + {t.sdb_vc_btn_add_alt}
-            </button>
+            {recipe && (
+              <button
+                type="button"
+                id={`btn-wiz-recipe-${block.id}`}
+                aria-expanded={isRecipeOpen}
+                aria-controls={`wiz-recipe-panel-${block.id}`}
+                className={`wiz-tool-chip wiz-tool-chip--recipe ${isRecipeOpen ? 'is-active' : ''}`}
+                onClick={() =>
+                  setExpandedRecipeIds(prev => ({ ...prev, [block.id]: !prev[block.id] }))
+                }
+              >
+                <span aria-hidden="true">📖</span>
+                <span>
+                  {isRecipeOpen
+                    ? t.recipe_btn_hide
+                    : t.recipe_btn_show.replace('{min}', String(recipe.prepMinutes))}
+                </span>
+                <span aria-hidden="true">{isRecipeOpen ? '▴' : '▾'}</span>
+              </button>
+            )}
+
+            {isDailyVariety && (
+              <button
+                type="button"
+                id={`btn-wiz-pin-slot-${slotIdx}`}
+                aria-pressed={isSlotPinned}
+                className={`wiz-tool-chip wiz-tool-chip--pin ${isSlotPinned ? 'is-active' : ''}`}
+                onClick={() => handleTogglePinSlot(slotIdx, block)}
+              >
+                <span aria-hidden="true">📌</span>
+                <span>{isSlotPinned ? t.wiz_btn_pinned_active : t.wiz_btn_pin_repeat}</span>
+              </button>
+            )}
+
+            {isReviewStep && (
+              <>
+                <button
+                  type="button"
+                  id={`btn-wiz-save-lib-${block.id}`}
+                  className="wiz-tool-chip"
+                  onClick={() => handleSaveProposedToLibrary(block)}
+                >
+                  ★ {t.sdb_vc_btn_save_library}
+                </button>
+                <button
+                  type="button"
+                  id={`btn-wiz-from-lib-${block.id}`}
+                  className="wiz-tool-chip"
+                  onClick={() =>
+                    setLibraryPickerTarget({ blockId: block.id, mode: 'apply_to_block' })
+                  }
+                >
+                  📖 {t.sdb_vc_btn_replace_library}
+                </button>
+                <button
+                  type="button"
+                  id={`btn-wiz-add-alt-lib-${block.id}`}
+                  className="wiz-tool-chip"
+                  onClick={() =>
+                    setLibraryPickerTarget({ blockId: block.id, mode: 'add_alternative' })
+                  }
+                >
+                  + {t.sdb_vc_btn_add_alt}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Compact Expandable Recipe Section */}
+        {recipe && isRecipeOpen && !isRejected && (
+          <div className="wiz-recipe-panel" id={`wiz-recipe-panel-${block.id}`}>
+            <div className="wiz-recipe-head">
+              <span className="wiz-recipe-prep-pill">
+                ⏱ {t.recipe_prep_badge.replace('{min}', String(recipe.prepMinutes))}
+              </span>
+            </div>
+            <div className="wiz-recipe-cols">
+              <div className="wiz-recipe-col">
+                <strong className="wiz-recipe-subhead">{t.recipe_ingredients_heading}</strong>
+                <ul className="wiz-recipe-list">
+                  {recipe.ingredients.map((ing, i) => (
+                    <li key={i}>{ing}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="wiz-recipe-col">
+                <strong className="wiz-recipe-subhead">{t.recipe_steps_heading}</strong>
+                <ol className="wiz-recipe-steps">
+                  {recipe.steps.map((st, i) => (
+                    <li key={i}>{st}</li>
+                  ))}
+                </ol>
+              </div>
+            </div>
           </div>
         )}
       </article>
@@ -1147,6 +1496,22 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                     onChange={e => setEditMealName(e.target.value)}
                     maxLength={90}
                   />
+                </div>
+
+                <div className="wiz-field">
+                  <label className="wiz-label" htmlFor="input-wiz-edit-alt-meal">
+                    {t.next_action_alt_meal_label}
+                  </label>
+                  <input
+                    id="input-wiz-edit-alt-meal"
+                    type="text"
+                    className="wiz-input"
+                    value={editAlternativeText}
+                    onChange={e => setEditAlternativeText(e.target.value)}
+                    placeholder={t.next_action_alt_meal_placeholder}
+                    maxLength={120}
+                  />
+                  <span className="wiz-group-hint">{t.next_action_alt_meal_hint}</span>
                 </div>
 
                 <div className="wiz-time-pair-grid">
@@ -1431,6 +1796,38 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                         aria-pressed={selected}
                         className={`wiz-icon-tile ${selected ? 'is-selected' : ''}`}
                         onClick={() => toggleCarb(opt.key)}
+                      >
+                        <span className="wiz-tile-check" aria-hidden="true">
+                          {selected ? '✓' : ''}
+                        </span>
+                        <span className="wiz-icon-tile-emoji" aria-hidden="true">
+                          {opt.icon}
+                        </span>
+                        <span className="wiz-icon-tile-label">{lbl}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Preferred Soups & Broths (Optional) */}
+              <section className="wiz-card-group" id="wiz-s1-soups-section">
+                <div className="wiz-group-head">
+                  <span className="wiz-group-title">🥣 {t.wiz_s1_soups_label}</span>
+                  <span className="wiz-group-hint">{t.wiz_s1_select_multi}</span>
+                </div>
+                <div className="wiz-carb-grid">
+                  {SOUP_OPTIONS.map(opt => {
+                    const selected = (profile.preferences.soups || []).includes(opt.key);
+                    const lbl = t[opt.labelKey as keyof typeof t] as string;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        id={`btn-wiz-soup-${opt.key}`}
+                        aria-pressed={selected}
+                        className={`wiz-icon-tile ${selected ? 'is-selected' : ''}`}
+                        onClick={() => toggleSoupChoice(opt.key)}
                       >
                         <span className="wiz-tile-check" aria-hidden="true">
                           {selected ? '✓' : ''}
@@ -1856,7 +2253,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
               <section className="wiz-card-group">
                 <span className="wiz-group-title">🍽️ {t.wiz_s2_meal_count_label}</span>
                 <div className="wiz-count-grid">
-                  {([2, 3, 4, 5] as const).map(cnt => {
+                  {([1, 2, 3, 4, 5] as const).map(cnt => {
                     const active = profile.routine.mealCount === cnt;
                     return (
                       <button
@@ -1869,7 +2266,9 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                         }`}
                         onClick={() => handleMealCountChange(cnt)}
                       >
-                        {t.wiz_meals_count_fmt.replace('{count}', String(cnt))}
+                        {cnt === 1
+                          ? t.wiz_meals_count_one
+                          : t.wiz_meals_count_fmt.replace('{count}', String(cnt))}
                       </button>
                     );
                   })}
@@ -2090,11 +2489,15 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
             <div className="wiz-step-panel" id="wiz-step-4-generate">
               <div className="wiz-section-hero">
                 <span className="wiz-section-badge" aria-hidden="true">
-                  ✨
+                  {isRenewalSession ? '↻' : '✨'}
                 </span>
                 <div>
-                  <h3 className="wiz-section-title">{t.wiz_s4_title}</h3>
-                  <p className="wiz-section-sub">{t.wiz_s4_sub}</p>
+                  <h3 className="wiz-section-title">
+                    {isRenewalSession ? t.wiz_renew_banner_title : t.wiz_s4_title}
+                  </h3>
+                  <p className="wiz-section-sub">
+                    {isRenewalSession ? t.wiz_renew_banner_sub : t.wiz_s4_sub}
+                  </p>
                 </div>
               </div>
 
@@ -2104,7 +2507,12 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                   <div className="wiz-summary-cell">
                     <span className="wiz-summary-eyebrow">🍴 {t.wiz_sum_meals}</span>
                     <strong className="wiz-summary-val">
-                      {t.wiz_meals_count_fmt.replace('{count}', String(profile.routine.mealCount))}
+                      {profile.routine.mealCount === 1
+                        ? t.wiz_meals_count_one
+                        : t.wiz_meals_count_fmt.replace(
+                            '{count}',
+                            String(profile.routine.mealCount)
+                          )}
                     </strong>
                   </div>
                   <div className="wiz-summary-cell">
@@ -2164,6 +2572,19 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                           .join(', ') || '—'}
                       </strong>
                     </div>
+                    {(profile.preferences.soups?.length ?? 0) > 0 && (
+                      <div className="wiz-summary-extra-row">
+                        <span>🥣 {t.wiz_s1_soups_label}:</span>
+                        <strong>
+                          {(profile.preferences.soups || [])
+                            .map(s => {
+                              const found = SOUP_OPTIONS.find(o => o.key === s);
+                              return found ? (t[found.labelKey as keyof typeof t] as string) : s;
+                            })
+                            .join(', ')}
+                        </strong>
+                      </div>
+                    )}
                     <div className="wiz-summary-extra-row">
                       <span>🚫 {t.wiz_ov_restrictions}:</span>
                       <strong>
@@ -2189,6 +2610,38 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                 )}
               </div>
 
+              {/* Weekly Menu Variety Toggle (Different Menu Each Day vs Same Menu Daily) */}
+              <div className="wiz-variety-card" id="wiz-variety-mode-card">
+                <div className="wiz-variety-head">
+                  <span className="wiz-variety-label">🗓️ {t.wiz_variety_label}</span>
+                </div>
+                <div className="wiz-variety-pills" role="radiogroup" aria-label={t.wiz_variety_label}>
+                  <button
+                    type="button"
+                    id="btn-wiz-variety-daily"
+                    role="radio"
+                    aria-checked={isDailyVariety}
+                    className={`wiz-variety-pill ${isDailyVariety ? 'is-active' : ''}`}
+                    onClick={() => handleSetVarietyMode('daily_variety')}
+                  >
+                    <span>🌈 {t.wiz_variety_daily}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-wiz-variety-same"
+                    role="radio"
+                    aria-checked={!isDailyVariety}
+                    className={`wiz-variety-pill ${!isDailyVariety ? 'is-active' : ''}`}
+                    onClick={() => handleSetVarietyMode('same_daily')}
+                  >
+                    <span>🔁 {t.wiz_variety_same}</span>
+                  </button>
+                </div>
+                <span className="wiz-variety-hint">
+                  {isDailyVariety ? t.wiz_variety_daily_desc : t.wiz_variety_same_desc}
+                </span>
+              </div>
+
               {/* Segmented Tabs: My Daily Plan | Weekend Rhythm | Overview */}
               <div className="wiz-segmented-tabs" role="tablist">
                 <button
@@ -2201,7 +2654,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                 >
                   {t.wiz_tab_daily_plan}
                 </button>
-                {profile.routine.weekendMode !== 'same_as_weekdays' && (
+                {!isDailyVariety && profile.routine.weekendMode !== 'same_as_weekdays' && (
                   <button
                     type="button"
                     id="btn-wiz-tab-weekend"
@@ -2224,6 +2677,30 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                   {t.wiz_tab_overview}
                 </button>
               </div>
+
+              {isDailyVariety && step4Tab === 'daily' && (
+                <div className="wiz-day-switcher-bar" id="wiz-step4-day-bar" role="tablist" aria-label={t.wiz_day_bar_label}>
+                  {DAY_KEYS.map(dk => {
+                    const activeDay = selectedWizardDay === dk;
+                    const dayShort =
+                      (t[`sdb_day_${dk}_short` as keyof typeof t] as string) ||
+                      dk.toUpperCase();
+                    return (
+                      <button
+                        key={dk}
+                        type="button"
+                        id={`btn-wiz-view-day-${dk}`}
+                        role="tab"
+                        aria-selected={activeDay}
+                        className={`wiz-day-chip ${activeDay ? 'is-active' : ''}`}
+                        onClick={() => setSelectedWizardDay(dk)}
+                      >
+                        {dayShort}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {step4Tab === 'overview' ? (
                 <div className="wiz-card-group" id="wiz-overview-panel">
@@ -2268,17 +2745,23 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                   </div>
                   <p className="wiz-disclaimer-note">{t.wiz_ov_disclaimer}</p>
                 </div>
-              ) : step4Tab === 'weekend' &&
-                profile.routine.weekendMode === 'flexible_unstructured' ? (
+              ) : ((step4Tab === 'weekend' &&
+                  profile.routine.weekendMode === 'flexible_unstructured') ||
+                (isDailyVariety &&
+                  (selectedWizardDay === 'sat' || selectedWizardDay === 'sun') &&
+                  profile.routine.weekendMode === 'flexible_unstructured')) ? (
                 <div className="wiz-card-group">
                   <strong className="wiz-group-title">🌱 {t.sdb_mode_unstructured}</strong>
                   <p className="wiz-section-sub">{t.sdb_unstructured_guidance_text}</p>
                 </div>
               ) : (
                 <div className="wiz-proposed-list">
-                  {(step4Tab === 'weekend' ? proposedWeekendBlocks : proposedWeekdayBlocks).map(
-                    blk => renderProposedMealCard(blk, false)
-                  )}
+                  {(isDailyVariety
+                    ? proposedDailyMenus[selectedWizardDay] || proposedWeekdayBlocks
+                    : step4Tab === 'weekend'
+                    ? proposedWeekendBlocks
+                    : proposedWeekdayBlocks
+                  ).map((blk, idx) => renderProposedMealCard(blk, false, idx))}
                 </div>
               )}
 
@@ -2355,10 +2838,47 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                 )}
               </div>
 
+              {/* Day Switcher Bar in Step 5 when Daily Variety is active */}
+              {isDailyVariety && (
+                <div className="wiz-day-switcher-bar" id="wiz-step5-day-bar" role="tablist" aria-label={t.wiz_day_bar_label}>
+                  {DAY_KEYS.map(dk => {
+                    const activeDay = selectedWizardDay === dk;
+                    const dayShort =
+                      (t[`sdb_day_${dk}_short` as keyof typeof t] as string) ||
+                      dk.toUpperCase();
+                    return (
+                      <button
+                        key={dk}
+                        type="button"
+                        id={`btn-wiz-step5-day-${dk}`}
+                        role="tab"
+                        aria-selected={activeDay}
+                        className={`wiz-day-chip ${activeDay ? 'is-active' : ''}`}
+                        onClick={() => setSelectedWizardDay(dk)}
+                      >
+                        {dayShort}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Interactive Proposed Meal Cards */}
-              <div className="wiz-proposed-list">
-                {proposedWeekdayBlocks.map(blk => renderProposedMealCard(blk, true))}
-              </div>
+              {isDailyVariety &&
+              (selectedWizardDay === 'sat' || selectedWizardDay === 'sun') &&
+              profile.routine.weekendMode === 'flexible_unstructured' ? (
+                <div className="wiz-card-group">
+                  <strong className="wiz-group-title">🌱 {t.sdb_mode_unstructured}</strong>
+                  <p className="wiz-section-sub">{t.sdb_unstructured_guidance_text}</p>
+                </div>
+              ) : (
+                <div className="wiz-proposed-list">
+                  {(isDailyVariety
+                    ? proposedDailyMenus[selectedWizardDay] || proposedWeekdayBlocks
+                    : proposedWeekdayBlocks
+                  ).map((blk, idx) => renderProposedMealCard(blk, true, idx))}
+                </div>
+              )}
 
               {/* Non-Destructive Safe Saving Destination Card */}
               <section className="wiz-card-group wiz-save-dest-card" id="wiz-safe-save-section">
@@ -2368,7 +2888,45 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                 </div>
 
                 <div className="wiz-choice-stack">
-                  {/* Option 1: New Custom Structure Goal Profile (Safe Default) */}
+                  {/* Option A: Renew / Update Active Weekly Plan (Preserving Past History & Snapshots) */}
+                  <button
+                    type="button"
+                    id="radio-wiz-dest-renew_active_plan"
+                    aria-pressed={saveDestination === 'renew_active_plan'}
+                    className={`wiz-dest-option ${
+                      saveDestination === 'renew_active_plan' ? 'is-selected' : ''
+                    }`}
+                    onClick={() => {
+                      setSaveDestination('renew_active_plan');
+                      setSaveError('');
+                    }}
+                  >
+                    <div className="wiz-dest-option-copy">
+                      <strong>↻ {t.wiz_dest_renew_active}</strong>
+                      <span>{t.wiz_dest_renew_active_desc}</span>
+                    </div>
+                    <span className="wiz-radio-indicator">
+                      {saveDestination === 'renew_active_plan' ? '✓' : ''}
+                    </span>
+                  </button>
+
+                  {saveDestination === 'renew_active_plan' && (
+                    <div className="wiz-dest-subbox">
+                      <label className="wiz-checkbox-row" htmlFor="toggle-wiz-renew-also-today">
+                        <input
+                          id="toggle-wiz-renew-also-today"
+                          type="checkbox"
+                          checked={alsoApplyToToday}
+                          onChange={e => setAlsoApplyToToday(e.target.checked)}
+                        />
+                        <div>
+                          <strong>{t.wiz_dest_also_today}</strong>
+                        </div>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Option 1: New Custom Structure Goal Profile */}
                   <button
                     type="button"
                     id="radio-wiz-dest-new_profile"
@@ -2456,7 +3014,7 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
                         {DAY_KEYS.map(dk => {
                           const sel = selectedWeekdays.includes(dk);
                           const dayLabel =
-                            (t[`sdb_day_short_${dk}` as keyof typeof t] as string) ||
+                            (t[`sdb_day_${dk}_short` as keyof typeof t] as string) ||
                             (t[`sdb_day_${dk}` as keyof typeof t] as string) ||
                             dk.toUpperCase();
                           return (
@@ -2545,7 +3103,11 @@ export const SmartDietWizardModal: React.FC<SmartDietWizardModalProps> = ({
           isOpen={true}
           mode={libraryPickerTarget.mode}
           targetBlock={
-            proposedWeekdayBlocks.find(b => b.id === libraryPickerTarget.blockId) || null
+            Object.values(proposedDailyMenus)
+              .flat()
+              .find(b => b.id === libraryPickerTarget.blockId) ||
+            proposedWeekdayBlocks.find(b => b.id === libraryPickerTarget.blockId) ||
+            null
           }
           onClose={() => setLibraryPickerTarget(null)}
           onSelectMeal={meal => handleLibraryMealChosen(meal)}

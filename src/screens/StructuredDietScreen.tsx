@@ -144,6 +144,12 @@ import {
 } from '../components/PersonalMealLibraryModal';
 import SmartDietWizardModal from '../components/SmartDietWizardModal';
 import {
+  hasCompletedWizardSetup,
+  isWeeklyWizardRenewalDue,
+  loadSmartWizardProfile,
+} from '../utils/smartDietWizardEngine';
+import { resolveMealRecipe } from '../utils/mealRecipes';
+import {
   resolveMealStockPhoto,
   resolveBuiltInMealText,
   translateBuiltInFoodItem,
@@ -2132,11 +2138,16 @@ function BlockCard({
 }: BlockCardProps) {
   const { lang } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isRecipeOpen, setIsRecipeOpen] = useState(false);
   const [altIndex, setAltIndex] = useState(0);
   const typeName = (t[`sdb_type_${block.type}` as keyof typeof t] as string | undefined) ?? block.type;
   const overnight = isOvernightBlock(block);
   const lowerBlockType = (block.type || '').trim().toLowerCase();
   const isFastingWindow = lowerBlockType === 'micro_fasting' || lowerBlockType === 'kitchen_closed';
+  const blockRecipe = useMemo(
+    () => (!isFastingWindow ? resolveMealRecipe(block, lang) : null),
+    [block, isFastingWindow, lang]
+  );
   const isRejected = block.approvalStatus === 'rejected';
   const showApprovalControls =
     isStructureReviewMode ||
@@ -2848,6 +2859,56 @@ function BlockCard({
               <span>{t.sdb_vc_btn_add_alt}</span>
             </button>
           )}
+
+          {blockRecipe && (
+            <button
+              id={`btn-recipe-block-${block.id}`}
+              type="button"
+              aria-expanded={isRecipeOpen}
+              aria-controls={`sdb-recipe-panel-${block.id}`}
+              className={`sdb-vcard-tool-btn sdb-vcard-tool-btn--recipe ${
+                isRecipeOpen ? 'is-active' : ''
+              }`}
+              onClick={() => setIsRecipeOpen(prev => !prev)}
+            >
+              <span aria-hidden="true">📖</span>
+              <span>
+                {isRecipeOpen
+                  ? t.recipe_btn_hide
+                  : t.recipe_btn_show.replace('{min}', String(blockRecipe.prepMinutes))}
+              </span>
+              <span aria-hidden="true">{isRecipeOpen ? '▴' : '▾'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ── 4B. Compact Expandable Recipe Section (Suggested & Built-In Meals Only) ── */}
+      {blockRecipe && isRecipeOpen && !isRejected && (
+        <div className="sdb-vcard-recipe-panel" id={`sdb-recipe-panel-${block.id}`}>
+          <div className="sdb-vcard-recipe-head">
+            <span className="sdb-vcard-recipe-prep">
+              ⏱ {t.recipe_prep_badge.replace('{min}', String(blockRecipe.prepMinutes))}
+            </span>
+          </div>
+          <div className="sdb-vcard-recipe-cols">
+            <div className="sdb-vcard-recipe-col">
+              <strong className="sdb-vcard-recipe-subhead">{t.recipe_ingredients_heading}</strong>
+              <ul className="sdb-vcard-recipe-list">
+                {blockRecipe.ingredients.map((ing, idx) => (
+                  <li key={idx}>{ing}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="sdb-vcard-recipe-col">
+              <strong className="sdb-vcard-recipe-subhead">{t.recipe_steps_heading}</strong>
+              <ol className="sdb-vcard-recipe-steps">
+                {blockRecipe.steps.map((st, idx) => (
+                  <li key={idx}>{st}</li>
+                ))}
+              </ol>
+            </div>
+          </div>
         </div>
       )}
 
@@ -6043,6 +6104,14 @@ export default function StructuredDietScreen({ onNavigate, onBack, onStartTimer 
   const [showUnstructuredConfirmModal, setShowUnstructuredConfirmModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [showSmartWizard, setShowSmartWizard] = useState(false);
+  const [smartWizardMode, setSmartWizardMode] = useState<'standard' | 'weekly_renewal'>('standard');
+  const [wizardSetupRevision, setWizardSetupRevision] = useState(0);
+  const savedWizardProfile = useMemo(
+    () => loadSmartWizardProfile(),
+    [wizardSetupRevision, showSmartWizard]
+  );
+  const canRenewWeeklyMenu = hasCompletedWizardSetup(savedWizardProfile);
+  const isRenewalDue = isWeeklyWizardRenewalDue(savedWizardProfile);
 
   // Daily verification state (today's verifications)
   const [todayVerification, setTodayVerification] = useState<DailyDietVerification | null>(
@@ -7681,7 +7750,10 @@ export default function StructuredDietScreen({ onNavigate, onBack, onStartTimer 
                       id="btn-sdb-smart-wizard"
                       type="button"
                       className="sdb-wizard-launch-card"
-                      onClick={() => setShowSmartWizard(true)}
+                      onClick={() => {
+                        setSmartWizardMode('standard');
+                        setShowSmartWizard(true);
+                      }}
                     >
                       <span className="sdb-wizard-launch-icon" aria-hidden="true">
                         ✨
@@ -7694,6 +7766,38 @@ export default function StructuredDietScreen({ onNavigate, onBack, onStartTimer 
                         →
                       </span>
                     </button>
+
+                    {canRenewWeeklyMenu && (
+                      <button
+                        id="btn-sdb-renew-weekly-menu"
+                        type="button"
+                        className="sdb-wizard-renew-card"
+                        onClick={() => {
+                          setSmartWizardMode('weekly_renewal');
+                          setShowSmartWizard(true);
+                        }}
+                      >
+                        <span className="sdb-wizard-renew-icon" aria-hidden="true">
+                          ↻
+                        </span>
+                        <span className="sdb-wizard-renew-copy">
+                          <span className="sdb-wizard-renew-title-row">
+                            <strong className="sdb-wizard-renew-title">
+                              {t.wiz_renew_entry_btn}
+                            </strong>
+                            {isRenewalDue && (
+                              <span className="sdb-wizard-renew-due-pill">
+                                {t.wiz_renew_due_badge}
+                              </span>
+                            )}
+                          </span>
+                          <span className="sdb-wizard-renew-sub">{t.wiz_renew_entry_sub}</span>
+                        </span>
+                        <span className="sdb-wizard-launch-arrow" aria-hidden="true">
+                          →
+                        </span>
+                      </button>
+                    )}
 
                     <div className="sdb-quick-actions-grid">
                       <button
@@ -8613,6 +8717,7 @@ export default function StructuredDietScreen({ onNavigate, onBack, onStartTimer 
       {/* ── Smart Structured Diet Wizard (Final Completion Phase 3) ── */}
       <SmartDietWizardModal
         isOpen={showSmartWizard}
+        initialMode={smartWizardMode}
         onClose={() => setShowSmartWizard(false)}
         onPlanSaved={(result, toastMsg) => {
           const freshStore = loadDietStore();
@@ -8620,6 +8725,7 @@ export default function StructuredDietScreen({ onNavigate, onBack, onStartTimer 
           setDietStore(freshStore);
           setWeekly(freshActive.diet);
           setNameText(freshActive.diet.planName);
+          setWizardSetupRevision(r => r + 1);
           if (result.destination === 'today_only') {
             setSelectedDayKey(getLocalTodayKey());
           } else if (

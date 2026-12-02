@@ -2949,6 +2949,40 @@ export interface Translations {
   meal_planned_prefix: string;
   meal_alternative_prefix: string;
   sdb_vc_btn_remove_alt: string;
+
+  // ── Smart Diet Wizard Completion & Optimization (Single Meal, Soups, Variety, Recipes & Weekly Renewal) ──
+  wiz_meals_count_one: string;
+  wiz_s1_soups_label: string;
+  wiz_meal_lentil_veg_soup: string;
+  wiz_meal_lentil_veg_soup_desc: string;
+  wiz_meal_garden_veg_soup: string;
+  wiz_meal_garden_veg_soup_desc: string;
+  wiz_meal_tomato_bean_soup: string;
+  wiz_meal_tomato_bean_soup_desc: string;
+  wiz_meal_chicken_noodle_soup: string;
+  wiz_meal_chicken_noodle_soup_desc: string;
+  wiz_variety_label: string;
+  wiz_variety_daily: string;
+  wiz_variety_daily_desc: string;
+  wiz_variety_same: string;
+  wiz_variety_same_desc: string;
+  wiz_day_bar_label: string;
+  wiz_btn_pin_repeat: string;
+  wiz_btn_pinned_active: string;
+  wiz_pinned_badge: string;
+  recipe_btn_show: string;
+  recipe_btn_hide: string;
+  recipe_ingredients_heading: string;
+  recipe_steps_heading: string;
+  recipe_prep_badge: string;
+  wiz_renew_entry_btn: string;
+  wiz_renew_entry_sub: string;
+  wiz_renew_due_badge: string;
+  wiz_renew_banner_title: string;
+  wiz_renew_banner_sub: string;
+  wiz_dest_renew_active: string;
+  wiz_dest_renew_active_desc: string;
+  wiz_saved_toast_renewed: string;
 }
 
 

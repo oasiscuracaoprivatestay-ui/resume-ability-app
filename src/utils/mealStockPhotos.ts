@@ -432,6 +432,10 @@ const LEGACY_BUILT_IN_MEAL_TITLE_I18N_MAP: Record<string, string> = {
   'roasted tofu, quinoa & mixed greens': 'wiz_meal_tofu_veggie_stirfry',
   'baked white fish & steamed vegetables': 'wiz_meal_white_fish_greens',
   'fresh fruit & crisp veggie snack': 'wiz_meal_hummus_veggie_snack',
+  'hearty lentil & vegetable soup': 'wiz_meal_lentil_veg_soup',
+  'garden vegetable & white bean soup': 'wiz_meal_garden_veg_soup',
+  'roasted tomato & herb bean soup': 'wiz_meal_tomato_bean_soup',
+  'classic chicken, noodle & greens soup': 'wiz_meal_chicken_noodle_soup',
 };
 
 /**

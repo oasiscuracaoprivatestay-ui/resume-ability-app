@@ -559,8 +559,14 @@
 
 .wiz-count-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
+}
+
+@media (min-width: 520px) {
+  .wiz-count-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 
 .wiz-slots-head {
@@ -1475,8 +1481,19 @@
     font-size: 0.68rem;
   }
 
+  .wiz-stepper {
+    gap: 2px;
+  }
+
+  .wiz-step-node {
+    padding: 2px 0;
+  }
+
   .wiz-step-label {
-    font-size: 0.58rem;
+    font-size: 0.55rem;
+    letter-spacing: -0.01em;
+    word-break: normal;
+    overflow-wrap: normal;
   }
 
   .wiz-body {
@@ -1555,5 +1572,190 @@
 
   .wiz-secondary-row {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ── Smart Diet Wizard Completion & Optimization: Daily Variety, Pins & Compact Recipes ── */
+.wiz-variety-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 13px;
+  border-radius: 15px;
+  background: rgba(9, 30, 24, 0.88);
+  border: 1px solid rgba(94, 234, 212, 0.24);
+}
+
+.wiz-variety-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.wiz-variety-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #DDF5EE;
+}
+
+.wiz-variety-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wiz-variety-pill {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 234, 212, 0.25);
+  background: rgba(6, 20, 16, 0.88);
+  color: #B7D4CC;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.wiz-variety-pill.is-active {
+  background: linear-gradient(135deg, rgba(45, 212, 179, 0.28), rgba(16, 185, 129, 0.22));
+  border-color: #5EEAD4;
+  color: #ECFDF5;
+  box-shadow: 0 0 10px rgba(45, 212, 179, 0.16);
+}
+
+.wiz-variety-hint {
+  font-size: 0.72rem;
+  color: #8EB6AA;
+  line-height: 1.35;
+}
+
+.wiz-day-switcher-bar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(6, 20, 16, 0.9);
+  border: 1px solid rgba(94, 234, 212, 0.25);
+}
+
+.wiz-day-chip {
+  min-height: 34px;
+  padding: 4px 2px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #9DC2B8;
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.wiz-day-chip.is-active {
+  background: linear-gradient(135deg, #6EE7B7, #2DD4B3);
+  color: #03221A;
+  border-color: #A7F3D0;
+  box-shadow: 0 2px 10px rgba(45, 212, 179, 0.28);
+}
+
+.wiz-pinned-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(45, 212, 179, 0.16);
+  border: 1px solid rgba(94, 234, 212, 0.42);
+  color: #99F6E4;
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+
+.wiz-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wiz-tool-chip--recipe.is-active,
+.wiz-tool-chip--pin.is-active {
+  background: rgba(20, 66, 53, 0.94);
+  border-color: #5EEAD4;
+  color: #A7F3D0;
+}
+
+.wiz-recipe-panel {
+  padding: 11px 13px 13px;
+  border-top: 1px solid rgba(94, 234, 212, 0.2);
+  background: rgba(5, 18, 14, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.wiz-recipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.wiz-recipe-prep-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(45, 212, 179, 0.14);
+  border: 1px solid rgba(94, 234, 212, 0.34);
+  color: #7CE8CE;
+  font-size: 0.69rem;
+  font-weight: 800;
+}
+
+.wiz-recipe-cols {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 560px) {
+  .wiz-recipe-cols {
+    grid-template-columns: 0.95fr 1.25fr;
+    gap: 14px;
+  }
+}
+
+.wiz-recipe-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wiz-recipe-subhead {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #A7F3D0;
+  letter-spacing: 0.01em;
+}
+
+.wiz-recipe-list,
+.wiz-recipe-steps {
+  margin: 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: #D5F3EB;
+  line-height: 1.38;
+}
+
+@media (max-width: 384px) {
+  .wiz-variety-pills {
+    grid-template-columns: 1fr;
+  }
+
+  .wiz-day-chip {
+    font-size: 0.65rem;
+    padding: 4px 1px;
   }
 }

@@ -604,12 +604,16 @@
    Block Editor Modal
    ════════════════════════════════════════════════════════════════════════════ */
 
+.sdb-screen:has(.sdb-overlay) {
+  z-index: 1200;
+}
+
 .sdb-overlay {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(4px);
-  z-index: 500;
+  z-index: 1200;
   display: flex;
   align-items: flex-end;  /* slide up from bottom on mobile */
   justify-content: center;
@@ -10506,5 +10510,177 @@
 
   .sdb-wizard-launch-sub {
     font-size: 0.7rem;
+  }
+}
+
+/* ============================================================================
+   SMART DIET WIZARD COMPLETION — WEEKLY MENU RENEWAL & COMPACT MEAL RECIPES
+   ============================================================================ */
+.sdb-wizard-renew-card {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(94, 234, 212, 0.34);
+  background: linear-gradient(135deg, rgba(13, 44, 36, 0.94) 0%, rgba(8, 26, 21, 0.96) 100%);
+  color: #ECFDF5;
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.sdb-wizard-renew-card:hover {
+  border-color: #5EEAD4;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25), 0 0 14px rgba(45, 212, 179, 0.18);
+}
+
+.sdb-wizard-renew-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(45, 212, 179, 0.16);
+  border: 1px solid rgba(94, 234, 212, 0.42);
+  color: #6EE7B7;
+  font-size: 1.05rem;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sdb-wizard-renew-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sdb-wizard-renew-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sdb-wizard-renew-title {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: #ECFDF5;
+  line-height: 1.22;
+}
+
+.sdb-wizard-renew-due-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.2);
+  border: 1px solid rgba(110, 231, 183, 0.48);
+  color: #A7F3D0;
+  font-size: 0.65rem;
+  font-weight: 800;
+}
+
+.sdb-wizard-renew-sub {
+  font-size: 0.72rem;
+  color: #A8C9BF;
+  line-height: 1.32;
+}
+
+.sdb-vcard-tool-btn--recipe.is-active {
+  background: rgba(20, 62, 50, 0.95);
+  border-color: rgba(94, 234, 212, 0.55);
+  color: #A7F3D0;
+}
+
+.sdb-vcard-recipe-panel {
+  padding: 11px 14px 13px;
+  border-top: 1px solid rgba(45, 212, 179, 0.18);
+  background: rgba(6, 20, 16, 0.68);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sdb-vcard-recipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sdb-vcard-recipe-prep {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(45, 212, 179, 0.14);
+  border: 1px solid rgba(94, 234, 212, 0.34);
+  color: #7CE8CE;
+  font-size: 0.69rem;
+  font-weight: 800;
+}
+
+.sdb-vcard-recipe-cols {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 560px) {
+  .sdb-vcard-recipe-cols {
+    grid-template-columns: 0.95fr 1.25fr;
+    gap: 14px;
+  }
+}
+
+.sdb-vcard-recipe-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sdb-vcard-recipe-subhead {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #A7F3D0;
+}
+
+.sdb-vcard-recipe-list,
+.sdb-vcard-recipe-steps {
+  margin: 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: #D5F3EB;
+  line-height: 1.38;
+}
+
+@media (max-width: 384px) {
+  .sdb-wizard-renew-card {
+    padding: 9px 11px;
+    gap: 8px;
+  }
+
+  .sdb-wizard-renew-title {
+    font-size: 0.8rem;
+  }
+
+  .sdb-wizard-renew-sub {
+    font-size: 0.68rem;
+  }
+
+  .sdb-vcard-recipe-panel {
+    padding: 10px 11px 12px;
+  }
+
+  .sdb-vcard-tool-btn {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
   }
 }

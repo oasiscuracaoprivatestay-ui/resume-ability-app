@@ -62,6 +62,25 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
   };
 }
 
+// Deterministic clock: freeze "now" at a fixed LOCAL noon so the W3 schedule scenario
+// (rejected block +10m, lunch +25m, dinner 20:30) is identical at any time of day and in any timezone.
+// Built with the local-time Date constructor, so getHours() === 12 regardless of TZ.
+const RealDate = Date;
+const FIXED_NOW_MS = new RealDate(2026, 5, 15, 12, 0, 0, 0).getTime();
+class FixedClockDate extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length === 0) {
+      super(FIXED_NOW_MS);
+    } else {
+      super(...(args as [string]));
+    }
+  }
+  static now(): number {
+    return FIXED_NOW_MS;
+  }
+}
+(globalThis as Record<string, unknown>).Date = FixedClockDate;
+
 let passed = 0;
 function assert(cond: unknown, msg: string): void {
   if (!cond) {
